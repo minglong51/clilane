@@ -7,7 +7,7 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
-- Linux test flakes: the observer integration test no longer assumes that an external process is always refused as `task-process-not-owned`, which failed when the suite ran under a process owned by another user. It now runs the check in a supervised child process and compares the observer's refusal exactly with the one expected from the OS process data for that child's ancestry, retrying if the ancestry changes during the check. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
+- Linux test flakes: the observer integration test no longer assumes that an external process is always refused as `task-process-not-owned`, which failed when the suite ran under a process owned by another user. It now asserts that the external process is refused, with `task-process-invalid`, `task-process-not-owned`, or `task-ancestry-limit`, since which of these applies depends on the host's process tree. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
 
 ### Documentation
 
@@ -31,7 +31,7 @@ tags; pull request numbers are in parentheses.
 
 ### Added
 
-- Agent jobs (Codex, Kimi, OMP) whose terminal was lost before they finished can be resumed with `Ctrl-R` once the recorded process and session are confirmed gone. A still-running process is named and refused, and plain commands with an unknown outcome are never rerun (#79).
+- Agent jobs (Codex, Kimi, OMP) whose terminal was lost before they finished can be resumed with `Ctrl-R` once the recorded process and session are confirmed gone. A job whose process is still running is refused, and plain commands with an unknown outcome are never rerun (#79).
 - `Ctrl-R` can reopen the Codex or OMP conversation named in the resume line printed at exit, when clilane recovers that id from the job's log and the job is eligible for resume (#79).
 
 ### Fixed
