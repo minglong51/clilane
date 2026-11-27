@@ -29,6 +29,23 @@ finally:
     sys.path.pop(0)
 
 
+def external_ancestry_error() -> str:
+    """Return the error an external process gets from the observer's ancestry walk.
+
+    The walk refuses an ancestor owned by another user as task-process-invalid.
+    When the suite runs under sshd, sudo, or a container init owned by root,
+    this process meets such an ancestor before pid 1; otherwise it reaches
+    pid 1 and is task-process-not-owned. Both refuse the binding.
+    """
+    pid, deadline = os.getpid(), time.monotonic() + 5
+    while pid > 1:
+        try:
+            pid = codex_observer._process_identity(pid, deadline).parent
+        except codex_observer.ObserverError as error:
+            return str(error)
+    return "task-process-not-owned"
+
+
 class ObserverFixture(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory(prefix="codex-observer-test-")
@@ -536,7 +553,14 @@ class TaskBindingTests(ObserverFixture):
     def test_identical_record_replacement_is_rejected(self) -> None:
         environment, path, record = self.environment_and_record()
         original = path.read_bytes()
+        retained: list[Path] = []
         def replace_record(*_args: Any) -> bytes:
+            # Keep every replaced inode linked so the filesystem cannot hand the
+            # same inode number back to a later replacement within one
+            # timestamp tick, which would make the swap undetectable.
+            keep = path.with_suffix(f".retained-{len(retained)}")
+            os.link(path, keep)
+            retained.append(keep)
             replacement = path.with_suffix(".replacement")
             replacement.write_bytes(original)
             replacement.chmod(0o600)
@@ -725,7 +749,7 @@ class TaskBindingIntegrationTests(unittest.TestCase):
                 self.assertTrue(output.exists(), "managed task failed to establish live proof")
                 self.assertEqual(json.loads(output.read_bytes()), {"generation": expected, "child_generation": expected, "child_returncode": 0})
                 binding_environment = {**environment, "CLILANE_TASK_ID": record["id"]}
-                with self.assertRaisesRegex(codex_observer.ObserverError, "^task-process-not-owned$"):
+                with self.assertRaisesRegex(codex_observer.ObserverError, f"^{external_ancestry_error()}$"):
                     codex_observer.TaskBinding.from_environment(binding_environment)
                 release.touch()
                 deadline = time.monotonic() + 5

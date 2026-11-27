@@ -1192,6 +1192,10 @@ class ProviderCollectorTests(unittest.TestCase):
     def test_all_entrypoints_capture_fixed_binary_streams_without_repo_writes(
         self,
     ) -> None:
+        # The test runner may already have written scripts/__pycache__ while
+        # importing modules in-process (unless PYTHONDONTWRITEBYTECODE is set).
+        # Only the collectors under test must leave the repository unchanged.
+        scripts_cache_existed = (ROOT / "scripts/__pycache__").exists()
         before = tree_snapshot(ROOT)
         payload = b"input-\x00-\xff"
         command_source = (
@@ -1271,7 +1275,7 @@ class ProviderCollectorTests(unittest.TestCase):
                     self.assertNotIn(str(executable).encode(), receipt_bytes)
                     self.assertNotIn(payload, receipt_bytes)
         self.assertEqual(tree_snapshot(ROOT), before)
-        self.assertFalse((ROOT / "scripts/__pycache__").exists())
+        self.assertEqual((ROOT / "scripts/__pycache__").exists(), scripts_cache_existed)
 
     def test_provider_control_fd_emits_exact_private_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
