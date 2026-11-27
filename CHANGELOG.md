@@ -24,7 +24,7 @@ tags; pull request numbers are in parentheses.
 ### Fixed
 
 - The tmux server enables extended keys before a task starts and requests them from xterm-compatible terminals on attach, so programs that ask for extended keys can tell Shift+Enter and Ctrl+Enter from a plain Enter. Kimi takes Shift+Enter as a newline from this release; Codex needed the 0.23.2 format change (#82).
-- When lane tabs do not fit, the top bar shows whole tabs around the current lane instead of clipped fragments (#83).
+- When lane tabs do not fit, the top bar limits which tabs it shows around the current lane and marks hidden ones with previous and next controls (#83).
 - `read` of a finished pane leaves out the final "Job ended" banner line (#84).
 
 ## [0.23.0] - 2026-11-22
@@ -50,7 +50,7 @@ tags; pull request numbers are in parentheses.
 
 - Finished panes show a banner such as `Job ended · exit code N · Ctrl-B opens Sessions` (or `· signal N` when a signal ended it) instead of tmux's dead-pane text, a missing command logs `clilane: command not found: NAME`, `run` warns when the command is not on `PATH`, and Sessions refuses to launch a preset whose command is not installed (#73).
 - Clearer first run and messages: empty Sessions guidance fits on one line, stop and remove confirmations name retitled jobs, `status` prints a title line when a job's title differs from its name, `watch` and `fleet --watch` refuse to run without a terminal, top-level `--help` is shorter, and `read` no longer pads output with blank rows (#74).
-- A name with no live task but a saved job says which id to use, `orphans` lists ids, and `fleet` names healthy hosts with no tasks (#75).
+- A name with no live task but a saved job says which id to use, and `orphans` lists ids (#75).
 
 ### Documentation
 
