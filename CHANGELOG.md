@@ -1,5 +1,133 @@
 # Changelog
 
+Entries from 0.14.2 onward were backfilled from the commit history and release
+tags; pull request numbers are in parentheses.
+
+## [Unreleased]
+
+### Fixed
+
+- Linux test flakes: the observer integration test now expects the rejection its own ancestry implies (an external process run under `sshd`, `sudo`, or a root-owned container init is refused as `task-process-invalid` rather than `task-process-not-owned`), the record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
+
+### Documentation
+
+- The README opens with a quickstart and a tmux 3.6+ warning, compares clilane with pm2 and supervisord, and uses the lowercase name `clilane` throughout.
+
+## [0.23.2] - 2026-11-22
+
+### Fixed
+
+- Modified keys reach agents in CSI u form (`extended-keys-format csi-u`), so Shift+Enter inserts a newline in Codex as well as Kimi and Claude Code (#87).
+
+## [0.23.1] - 2026-11-22
+
+### Fixed
+
+- Shift+Enter, Ctrl+Enter, and other modified keys pass through to agents instead of arriving as a plain Enter. The server enables extended keys before a task starts and requests them from xterm-compatible terminals on attach (#82).
+- When lane tabs do not fit, the top bar shows whole tabs around the current lane instead of clipped fragments (#83).
+- `read` on a finished job stops at the last line the job wrote, leaving out the "Job ended" banner (#84).
+
+## [0.23.0] - 2026-11-22
+
+### Added
+
+- Agent jobs (Codex, Kimi, OMP) whose terminal was lost before they finished can be resumed with `Ctrl-R` once the recorded process and session are confirmed gone. A still-running process is named and refused, and plain commands with an unknown outcome are never rerun (#79).
+- Codex and OMP jobs resume the exact conversation named in the resume line they print at exit. `status` shows it as `conversation:` and `history --json` as `session_id` (#79).
+
+### Fixed
+
+- `send` pastes text in bracketed mode, so Codex accepts the Enter that follows instead of keeping the message in its composer (#80).
+
+## [0.22.1] - 2026-11-21
+
+### Fixed
+
+- Saved-log previews remove whole terminal control sequences and show readable text; `fleet log` gets the same cleanup (#77).
+
+## [0.22.0] - 2026-11-21
+
+### Changed
+
+- Finished panes show `Job ended · exit code N · Ctrl-B opens Sessions` instead of tmux's dead-pane text, a missing command logs `command not found: NAME`, `run` warns when the command is not on `PATH`, and Sessions refuses to launch a preset whose command is not installed (#73).
+- Clearer first run and messages: empty Sessions guidance fits on one line, stop and remove confirmations name retitled jobs, `status` prints a title line, `watch` and `fleet --watch` refuse to run without a terminal, top-level `--help` is shorter, and `read` no longer pads output with blank rows (#74).
+- A name with no live task but a saved job says which id to use, `orphans` lists ids, and `fleet` names healthy hosts with no tasks (#75).
+
+### Documentation
+
+- README prepared for launch, with a short terminal demo (#71).
+
+## [0.21.1] - 2026-11-12
+
+### Fixed
+
+- The idle Sessions list no longer flickers when it redraws (#72).
+
+## [0.21.0] - 2026-11-12
+
+### Added
+
+- Explicit shell access from Sessions, and durable job history that recovers into linked attempts (#70).
+- OMP sessions recover through OMP's own picker (#70).
+
+### Changed
+
+- Better session titles and status display, and faster Sessions setup (#70).
+
+## [0.20.0] - 2026-11-08
+
+### Changed
+
+- OMP and Kiro navigation matches the Sessions workflow, with an improved first-message flow (#69).
+
+## [0.19.0] - 2026-11-05
+
+### Changed
+
+- `Ctrl-B` opens Sessions with one shortcut, and menus show their actions (#68).
+
+## [0.18.0] - 2026-11-04
+
+### Changed
+
+- Keyboard navigation is portable across Mac and PC keyboards, and session drafts are preserved (#67).
+
+## [0.17.0] - 2026-11-04
+
+### Added
+
+- Sessions discovers common agent CLIs on `PATH` and opens their native sessions (#66).
+
+## [0.16.0] - 2026-11-02
+
+### Fixed
+
+- Switcher state is kept in per-client tmux sessions and survives terminal resizes (#64).
+
+## [0.15.0] - 2026-11-01
+
+### Added
+
+- Claude jobs that exit cleanly record their conversation identity for resume (#63).
+
+## [0.14.4] - 2026-11-01
+
+### Fixed
+
+- Resuming a Claude job with an explicit session id works again (#62).
+
+## [0.14.3] - 2026-11-01
+
+### Fixed
+
+- Compact terminal layouts and resume of saved commands (#61).
+
+## [0.14.2] - 2026-11-01
+
+### Fixed
+
+- Session startup, cancellation, and terminal lifecycle reliability (#59).
+- Live task binding and provider cancellation are hardened, alongside offline Codex capture analysis and qualification evidence tooling (#46–#57).
+
 ## [0.14.1] - 2026-09-20
 
 ### Fixed
