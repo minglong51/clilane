@@ -34,7 +34,8 @@ finally:
 # pid 1 gives task-process-not-owned, an ancestor owned by another user (for
 # example sshd or sudo) gives task-process-invalid, and a very deep tree gives
 # task-ancestry-limit. The test asserts refusal with one of these errors
-# rather than predicting which, so it stays deterministic on every host.
+# rather than predicting which, so the assertion does not depend on which of
+# these three refusals the host produces.
 EXTERNAL_PROCESS_ERRORS = frozenset({"task-process-invalid", "task-process-not-owned", "task-ancestry-limit"})
 
 
