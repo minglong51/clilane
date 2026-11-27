@@ -7,7 +7,7 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
-- Linux test flakes: the observer integration test runs its external-process check in a detached, reparented probe, so the ancestry the observer walks is short and stable, and compares the observer's refusal exactly with one read from the OS for that ancestry. Previously the test always expected `task-process-not-owned`, which failed when the suite ran under a process owned by another user. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
+- Linux test flakes: the observer integration test no longer assumes that an external process is always refused as `task-process-not-owned`, which failed when the suite ran under a process owned by another user. It now runs the check in a supervised child process and compares the observer's refusal exactly with the one expected from the OS process data for that child's ancestry, retrying if the ancestry changes during the check. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
 
 ### Documentation
 

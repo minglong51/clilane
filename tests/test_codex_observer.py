@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -32,78 +33,64 @@ finally:
 EXTERNAL_PROCESS_ERRORS = frozenset({"task-process-invalid", "task-process-not-owned", "task-ancestry-limit"})
 
 
-def _os_parent_and_uid(pid: int) -> tuple[int, int]:
-    """Read a process's parent pid and owner uid straight from the OS."""
+def _os_process(pid: int) -> tuple[int, int, str]:
+    """Read a process's parent pid, owner uid, and start time from the OS."""
     if sys.platform == "linux":
         path = f"/proc/{pid}/stat"
         fields = Path(path).read_bytes().rpartition(b") ")[2].split()
-        return int(fields[1]), os.stat(path).st_uid
+        return int(fields[1]), os.stat(path).st_uid, fields[19].decode("ascii")
     raw = subprocess.run(
-        ["/bin/ps", "-o", "ppid=", "-o", "uid=", "-p", str(pid)],
+        ["/bin/ps", "-o", "ppid=", "-o", "uid=", "-o", "lstart=", "-p", str(pid)],
         capture_output=True, check=True, timeout=5,
-    ).stdout.split()
-    return int(raw[0]), int(raw[1])
+    ).stdout.decode("ascii").split(None, 2)
+    return int(raw[0]), int(raw[1]), " ".join(raw[2].split())
 
 
-def external_ancestry_error() -> str:
-    """Return the refusal this (external) process should get from the observer.
+def external_ancestry() -> tuple[list[tuple[int, int, int, str]], str]:
+    """Return this process's ancestry and the refusal the observer should give.
 
     Derived from OS process data, not from the observer's own parsing, and
     mirroring the observer's walk: it starts at this process, stops at pid 1
     or a repeated pid (task-process-not-owned), refuses an ancestor owned by
     another user (task-process-invalid), and gives up after
-    MAX_TASK_ANCESTORS processes (task-ancestry-limit).
+    MAX_TASK_ANCESTORS processes (task-ancestry-limit). Each step records
+    pid, parent, owner, and start time so a caller can tell whether the
+    chain changed while it was being checked.
     """
     pid, uid, seen = os.getpid(), os.getuid(), set()
+    chain: list[tuple[int, int, int, str]] = []
     for _ in range(codex_observer.MAX_TASK_ANCESTORS):
         if pid in seen or pid <= 1:
-            return "task-process-not-owned"
+            return chain, "task-process-not-owned"
         seen.add(pid)
-        parent, owner = _os_parent_and_uid(pid)
+        parent, owner, started = _os_process(pid)
+        chain.append((pid, parent, owner, started))
         if owner != uid:
-            return "task-process-invalid"
+            return chain, "task-process-invalid"
         pid = parent
-    return "task-ancestry-limit"
+    return chain, "task-ancestry-limit"
 
 
-# The external probe detaches with fork, setsid, fork, and waits until it has
-# been reparented, so its ancestry is shallow and stable: the reaper that
-# adopted it (pid 1, or the nearest subreaper such as systemd --user or a
-# container shim) and that reaper's ancestors. Which reaper adopts an orphan
-# is decided by the host, not the test, so the exact refusal is still read
-# from the OS for that short chain rather than hard-coded.
+# The external probe is a direct child of the test, in its own session, so
+# the test can kill its process group on timeout and always reap it. Its
+# ancestry is the test runner's, which the host decides, so the expected
+# refusal is read from the OS for that chain. The chain is sampled before
+# and after the observer call; if it changed, the caller retries.
 EXTERNAL_PROBE = """\
-import json, os, sys, time
-sys.path.insert(0, sys.argv[2])
+import json, sys
+sys.path.insert(0, sys.argv[1])
 import test_codex_observer as fixture
 from codex_observer import ObserverError, TaskBinding
-output = sys.argv[1]
-first = os.fork()
-if first:
-    os.waitpid(first, 0)
-    os._exit(0)
-os.setsid()
-intermediate = os.getpid()
-if os.fork():
-    os._exit(0)
-deadline = time.monotonic() + 5
-while os.getppid() == intermediate and time.monotonic() < deadline:
-    time.sleep(0.01)
-result = {"reparented": os.getppid() != intermediate}
+import os
+before, expected = fixture.external_ancestry()
 try:
-    result["expected"] = fixture.external_ancestry_error()
-    try:
-        TaskBinding.from_environment(os.environ)
-        result["actual"] = "bound"
-    except ObserverError as error:
-        result["actual"] = str(error)
-    result["expected_after"] = fixture.external_ancestry_error()
-except Exception as error:
-    result["probe_error"] = type(error).__name__
-pending = output + ".pending"
-with open(pending, "w", encoding="utf-8") as stream:
-    json.dump(result, stream)
-os.replace(pending, output)
+    TaskBinding.from_environment(os.environ)
+    actual = "bound"
+except ObserverError as error:
+    actual = str(error)
+after, expected_after = fixture.external_ancestry()
+stable = before == after and expected == expected_after
+print(json.dumps({"stable": stable, "expected": expected, "actual": actual}))
 """
 
 
@@ -810,19 +797,27 @@ class TaskBindingIntegrationTests(unittest.TestCase):
                 self.assertTrue(output.exists(), "managed task failed to establish live proof")
                 self.assertEqual(json.loads(output.read_bytes()), {"generation": expected, "child_generation": expected, "child_returncode": 0})
                 binding_environment = {**environment, "CLILANE_TASK_ID": record["id"]}
-                probe, probe_output = root / "external.py", root / "external.json"
+                probe = root / "external.py"
                 probe.write_text(EXTERNAL_PROBE, encoding="utf-8")
                 probe.chmod(0o600)
-                subprocess.run([python, "-B", str(probe), str(probe_output), str(ROOT / "tests")], env=binding_environment, check=True, capture_output=True, timeout=10)
-                deadline = time.monotonic() + 10
-                while not probe_output.exists() and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                self.assertTrue(probe_output.exists(), "detached external probe did not report")
-                external = json.loads(probe_output.read_bytes())
-                self.assertNotIn("probe_error", external)
-                self.assertIs(external["reparented"], True)
+                external: dict[str, Any] = {}
+                for _attempt in range(3):
+                    child = subprocess.Popen(
+                        [python, "-B", str(probe), str(ROOT / "tests")], env=binding_environment,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                    )
+                    try:
+                        stdout, _stderr = child.communicate(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        child.communicate()
+                        self.fail("external probe timed out")
+                    self.assertEqual(child.returncode, 0, "external probe failed")
+                    external = json.loads(stdout)
+                    if external["stable"]:
+                        break
+                self.assertIs(external["stable"], True, "external probe ancestry kept changing")
                 self.assertIn(external["expected"], EXTERNAL_PROCESS_ERRORS)
-                self.assertEqual(external["expected_after"], external["expected"], "external probe ancestry changed during the check")
                 self.assertEqual(external["actual"], external["expected"])
                 release.touch()
                 deadline = time.monotonic() + 5
