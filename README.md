@@ -27,8 +27,9 @@ the Python standard library only, MIT, macOS and Linux.
 ## Quickstart
 
 > [!WARNING]
-> clilane needs **tmux 3.6 or newer**. On tmux 3.5a or older, `clilane run`
-> refuses to start (`tmux 3.6 or newer is required…`). Check with `tmux -V`.
+> clilane needs **tmux 3.6 or newer**. Check with `tmux -V`. On older tmux,
+> `clilane run` refuses to start; on tmux 3.5a it prints:
+> `clilane: tmux 3.6 or newer is required; older servers can crash under the switcher and lose every lane; found tmux 3.5a`
 > Distribution packages can be too old (Ubuntu 24.04 apt ships 3.4, Debian 13
 > ships 3.5a); use `brew install tmux` or build a release, as described in
 > [Ubuntu 24.04](#ubuntu-2404).
@@ -38,9 +39,12 @@ brew install minglong51/tap/clilane   # or install from the repository, below
 tmux -V                               # must print 3.6 or newer
 clilane run demo -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
 clilane ps
-clilane read demo
+clilane read demo                     # prints: hello
 clilane stop demo && clilane rm demo
 ```
+
+`run` returns once the command has started, not once it has printed anything, so
+if the first `read demo` is empty, run it again.
 
 Run `clilane` with no arguments to open Sessions, the switcher across lanes.
 
@@ -70,13 +74,14 @@ immediately or not at all, and it is built for interactive TTYs you can attach
 to. It is not a scheduler.
 
 **pm2** and **supervisord** are process managers for services. They run
-programs in the background, restart them when they exit, and can start them at
-boot. Those programs run without a terminal: output goes to log files, so a
-full-screen interactive program has nothing to draw on. clilane is a
-process manager for interactive programs: each lane is a real terminal (a tmux
-pane) that you can `attach` to, `read`, and `send` input to. It never restarts
-a task on its own, because a restarted agent is not the same conversation;
-resuming a finished agent job is an explicit choice in Sessions. Use pm2 or
+programs in the background and can be configured to restart them when they exit
+and to start them at boot. Those programs run without a terminal: output goes
+to log files, so a full-screen interactive program has nothing to draw on.
+clilane is a process manager for interactive programs: each lane is a real
+terminal (a tmux pane) that you can `attach` to, `read`, and `send` input to.
+It has no automatic restart policy. Resuming a finished agent job is an action
+you choose in Sessions (`Ctrl-R`); when clilane has the job's conversation id,
+that resume reopens the same conversation. Use pm2 or
 supervisord for servers that must stay up, and clilane for agents and long
 commands you want to check on and talk to.
 
@@ -383,13 +388,13 @@ enters chat. Leaving clilane keeps OMP running.
 | `Ctrl-R` | Explicitly resume or rerun the selected finished job using the action shown. See resume behavior below. The previous log becomes the new job's `.previous` log until it rotates. |
 | `Ctrl-X` | Ask to stop a running job or remove a finished one. `Enter` confirms; `Esc` cancels. The confirmation has no timer. |
 | `Esc` / `Ctrl-C` in Sessions | Close help or a preview, otherwise return to the source job or leave Sessions. Drafts are preserved until you leave clilane; leaving asks before discarding them. Replies stay with their own job when selection changes. |
-| `Ctrl-Q` in Sessions | Leave CliLane, keeping jobs running. If drafts exist, `Enter` confirms discarding them and `Esc` cancels. |
+| `Ctrl-Q` in Sessions | Leave clilane, keeping jobs running. If drafts exist, `Enter` confirms discarding them and `Esc` cancels. |
 | `Left` / `Right` | Move the composer cursor. With an empty composer, `Right` opens the selected pane or New session. |
 | `Ctrl-A` / `Ctrl-E`, `Home` / `End` | Move to the beginning / end of the composer. |
 | `Ctrl-Left` / `Ctrl-Right`, `Option-Left` / `Option-Right` | Move by word when the terminal forwards these keys. Option-b/f also work when Option sends Meta. |
 | `Ctrl-W` / `Option-Delete` | Erase the previous word. |
 | `Delete` (PC) / `Fn-Delete` (Mac) | Delete the next character. |
-| `Ctrl-D` in Sessions | Delete the next character; with an empty composer, request to leave CliLane. |
+| `Ctrl-D` in Sessions | Delete the next character; with an empty composer, request to leave clilane. |
 | `Ctrl-K`, `Ctrl-U`, `Ctrl-Y` | Erase to the end, clear the draft, or paste the last cut text. |
 | `Left` / `Right` in an agent | At a recognized empty Claude, Codex, Kimi, OMP, or Kiro prompt, switch running sessions. Drafts, native menus, and copy mode retain ordinary arrows. If a prompt layout is not recognized, use `Ctrl-B` or click Back to sessions. |
 

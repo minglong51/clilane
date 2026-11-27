@@ -7,11 +7,11 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
-- Linux test flakes: the observer integration test now expects the rejection its own ancestry implies (an external process run under `sshd`, `sudo`, or a root-owned container init is refused as `task-process-invalid` rather than `task-process-not-owned`), the record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
+- Linux test flakes: the observer integration test now derives the expected refusal from the OS owner of each ancestor of the test process. An external process with an ancestor above pid 1 owned by another user (for example `sshd` or `sudo`) is refused as `task-process-invalid`; otherwise it is refused as `task-process-not-owned`. Previously the test always expected `task-process-not-owned`. the record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
 
 ### Documentation
 
-- The README opens with a quickstart and a tmux 3.6+ warning, compares clilane with pm2 and supervisord, and uses the lowercase name `clilane` throughout.
+- The README opens with a quickstart and a tmux 3.6+ warning, compares clilane with pm2 and supervisord, and uses the lowercase name `clilane` in prose. The **Leave CliLane** menu label is quoted as the program shows it.
 
 ## [0.23.2] - 2026-11-22
 
@@ -23,7 +23,7 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
-- Shift+Enter, Ctrl+Enter, and other modified keys pass through to agents instead of arriving as a plain Enter. The server enables extended keys before a task starts and requests them from xterm-compatible terminals on attach (#82).
+- The tmux server enables extended keys before a task starts and requests them from xterm-compatible terminals on attach, so programs that ask for extended keys can tell Shift+Enter and Ctrl+Enter from a plain Enter. Kimi takes Shift+Enter as a newline from this release; Codex needed the 0.23.2 format change (#82).
 - When lane tabs do not fit, the top bar shows whole tabs around the current lane instead of clipped fragments (#83).
 - `read` on a finished job stops at the last line the job wrote, leaving out the "Job ended" banner (#84).
 
@@ -32,7 +32,7 @@ tags; pull request numbers are in parentheses.
 ### Added
 
 - Agent jobs (Codex, Kimi, OMP) whose terminal was lost before they finished can be resumed with `Ctrl-R` once the recorded process and session are confirmed gone. A still-running process is named and refused, and plain commands with an unknown outcome are never rerun (#79).
-- Codex and OMP jobs resume the exact conversation named in the resume line they print at exit. `status` shows it as `conversation:` and `history --json` as `session_id` (#79).
+- When a valid conversation id is recovered from the resume line that Codex or OMP prints at exit (found in the end of the job's log), `Ctrl-R` reopens that exact conversation, `status` shows it as `conversation:`, and `history --json` as `session_id`. Jobs with a recorded failure, signal, or stop are excluded; without a recovered id, resume falls back to the provider's own resume (#79).
 
 ### Fixed
 
@@ -42,14 +42,14 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
-- Saved-log previews remove whole terminal control sequences and show readable text; `fleet log` gets the same cleanup (#77).
+- Saved-log previews remove whole terminal control sequences, start a new line where the cursor moves to another row, and skip fragments with no letters or digits. `fleet log` for SSH hosts also removes terminal control sequences; local-host `fleet log` returns the log unchanged (#77).
 
 ## [0.22.0] - 2026-11-21
 
 ### Changed
 
-- Finished panes show `Job ended · exit code N · Ctrl-B opens Sessions` instead of tmux's dead-pane text, a missing command logs `command not found: NAME`, `run` warns when the command is not on `PATH`, and Sessions refuses to launch a preset whose command is not installed (#73).
-- Clearer first run and messages: empty Sessions guidance fits on one line, stop and remove confirmations name retitled jobs, `status` prints a title line, `watch` and `fleet --watch` refuse to run without a terminal, top-level `--help` is shorter, and `read` no longer pads output with blank rows (#74).
+- Finished panes show a banner such as `Job ended · exit code N · Ctrl-B opens Sessions` (or `· signal N` when a signal ended it) instead of tmux's dead-pane text, a missing command logs `clilane: command not found: NAME`, `run` warns when the command is not on `PATH`, and Sessions refuses to launch a preset whose command is not installed (#73).
+- Clearer first run and messages: empty Sessions guidance fits on one line, stop and remove confirmations name retitled jobs, `status` prints a title line when a job's title differs from its name, `watch` and `fleet --watch` refuse to run without a terminal, top-level `--help` is shorter, and `read` no longer pads output with blank rows (#74).
 - A name with no live task but a saved job says which id to use, `orphans` lists ids, and `fleet` names healthy hosts with no tasks (#75).
 
 ### Documentation

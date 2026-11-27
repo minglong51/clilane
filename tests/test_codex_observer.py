@@ -29,20 +29,38 @@ finally:
     sys.path.pop(0)
 
 
-def external_ancestry_error() -> str:
-    """Return the error an external process gets from the observer's ancestry walk.
+EXTERNAL_PROCESS_ERRORS = frozenset({"task-process-invalid", "task-process-not-owned"})
 
-    The walk refuses an ancestor owned by another user as task-process-invalid.
-    When the suite runs under sshd, sudo, or a container init owned by root,
-    this process meets such an ancestor before pid 1; otherwise it reaches
-    pid 1 and is task-process-not-owned. Both refuse the binding.
+
+def _os_parent_and_uid(pid: int) -> tuple[int, int]:
+    """Read a process's parent pid and owner uid straight from the OS."""
+    if sys.platform == "linux":
+        path = f"/proc/{pid}/stat"
+        fields = Path(path).read_bytes().rpartition(b") ")[2].split()
+        return int(fields[1]), os.stat(path).st_uid
+    raw = subprocess.run(
+        ["/bin/ps", "-o", "ppid=", "-o", "uid=", "-p", str(pid)],
+        capture_output=True, check=True, timeout=5,
+    ).stdout.split()
+    return int(raw[0]), int(raw[1])
+
+
+def external_ancestry_error() -> str:
+    """Return the refusal an external process should get from the observer.
+
+    The observer walks this process's ancestors up to, but not including,
+    pid 1. An ancestor owned by another user (sshd, sudo, or a root-owned
+    process manager or container shim above pid 1) is refused as
+    task-process-invalid; reaching pid 1 without meeting the task leader is
+    task-process-not-owned. The expectation is derived from OS process data,
+    independently of the observer's own process parsing.
     """
-    pid, deadline = os.getpid(), time.monotonic() + 5
+    pid, uid = os.getpid(), os.getuid()
     while pid > 1:
-        try:
-            pid = codex_observer._process_identity(pid, deadline).parent
-        except codex_observer.ObserverError as error:
-            return str(error)
+        parent, owner = _os_parent_and_uid(pid)
+        if owner != uid:
+            return "task-process-invalid"
+        pid = parent
     return "task-process-not-owned"
 
 
@@ -749,7 +767,9 @@ class TaskBindingIntegrationTests(unittest.TestCase):
                 self.assertTrue(output.exists(), "managed task failed to establish live proof")
                 self.assertEqual(json.loads(output.read_bytes()), {"generation": expected, "child_generation": expected, "child_returncode": 0})
                 binding_environment = {**environment, "CLILANE_TASK_ID": record["id"]}
-                with self.assertRaisesRegex(codex_observer.ObserverError, f"^{external_ancestry_error()}$"):
+                expected_refusal = external_ancestry_error()
+                self.assertIn(expected_refusal, EXTERNAL_PROCESS_ERRORS)
+                with self.assertRaisesRegex(codex_observer.ObserverError, f"^{expected_refusal}$"):
                     codex_observer.TaskBinding.from_environment(binding_environment)
                 release.touch()
                 deadline = time.monotonic() + 5
