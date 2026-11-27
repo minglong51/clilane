@@ -7,7 +7,7 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
-- Linux test flakes: the observer integration test now derives the expected refusal from the OS owner of each ancestor of the test process. An external process with an ancestor above pid 1 owned by another user (for example `sshd` or `sudo`) is refused as `task-process-invalid`; otherwise it is refused as `task-process-not-owned`. Previously the test always expected `task-process-not-owned`. the record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
+- Linux test flakes: the observer integration test runs its external-process check in a detached, reparented probe, so the ancestry the observer walks is short and stable, and compares the observer's refusal exactly with one read from the OS for that ancestry. Previously the test always expected `task-process-not-owned`, which failed when the suite ran under a process owned by another user. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
 
 ### Documentation
 
@@ -17,7 +17,7 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
-- Modified keys reach agents in CSI u form (`extended-keys-format csi-u`), so Shift+Enter inserts a newline in Codex as well as Kimi and Claude Code (#87).
+- Extended keys are sent in CSI u form (`extended-keys-format csi-u`), the form Codex reads, so Codex can tell Shift+Enter from Enter when extended keys are in use (#87).
 
 ## [0.23.1] - 2026-11-22
 
@@ -25,14 +25,14 @@ tags; pull request numbers are in parentheses.
 
 - The tmux server enables extended keys before a task starts and requests them from xterm-compatible terminals on attach, so programs that ask for extended keys can tell Shift+Enter and Ctrl+Enter from a plain Enter. Kimi takes Shift+Enter as a newline from this release; Codex needed the 0.23.2 format change (#82).
 - When lane tabs do not fit, the top bar shows whole tabs around the current lane instead of clipped fragments (#83).
-- `read` on a finished job stops at the last line the job wrote, leaving out the "Job ended" banner (#84).
+- `read` of a finished pane leaves out the final "Job ended" banner line (#84).
 
 ## [0.23.0] - 2026-11-22
 
 ### Added
 
 - Agent jobs (Codex, Kimi, OMP) whose terminal was lost before they finished can be resumed with `Ctrl-R` once the recorded process and session are confirmed gone. A still-running process is named and refused, and plain commands with an unknown outcome are never rerun (#79).
-- When a valid conversation id is recovered from the resume line that Codex or OMP prints at exit (found in the end of the job's log), `Ctrl-R` reopens that exact conversation, `status` shows it as `conversation:`, and `history --json` as `session_id`. Jobs with a recorded failure, signal, or stop are excluded; without a recovered id, resume falls back to the provider's own resume (#79).
+- `Ctrl-R` can reopen the Codex or OMP conversation named in the resume line printed at exit, when clilane recovers that id from the job's log and the job is eligible for resume (#79).
 
 ### Fixed
 
@@ -42,7 +42,7 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
-- Saved-log previews remove whole terminal control sequences, start a new line where the cursor moves to another row, and skip fragments with no letters or digits. `fleet log` for SSH hosts also removes terminal control sequences; local-host `fleet log` returns the log unchanged (#77).
+- Saved-log previews remove terminal control sequences so they show readable text (#77).
 
 ## [0.22.0] - 2026-11-21
 
@@ -107,7 +107,7 @@ tags; pull request numbers are in parentheses.
 
 ### Added
 
-- Claude jobs that exit cleanly record their conversation identity for resume (#63).
+- Tracked Claude jobs that exit cleanly through the native prompt record their conversation identity for resume (#63).
 
 ## [0.14.4] - 2026-11-01
 

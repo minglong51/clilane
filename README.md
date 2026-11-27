@@ -40,11 +40,14 @@ tmux -V                               # must print 3.6 or newer
 clilane run demo -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
 clilane ps
 clilane read demo                     # prints: hello
-clilane stop demo && clilane rm demo
 ```
 
-`run` returns once the command has started, not once it has printed anything, so
-if the first `read demo` is empty, run it again.
+`run` can return before the command has printed anything, so if the first
+`read demo` is empty, run it again. When you are done:
+
+```bash
+clilane stop demo && clilane rm demo
+```
 
 Run `clilane` with no arguments to open Sessions, the switcher across lanes.
 
@@ -79,11 +82,10 @@ and to start them at boot. Those programs run without a terminal: output goes
 to log files, so a full-screen interactive program has nothing to draw on.
 clilane is a process manager for interactive programs: each lane is a real
 terminal (a tmux pane) that you can `attach` to, `read`, and `send` input to.
-It has no automatic restart policy. Resuming a finished agent job is an action
-you choose in Sessions (`Ctrl-R`); when clilane has the job's conversation id,
-that resume reopens the same conversation. Use pm2 or
-supervisord for servers that must stay up, and clilane for agents and long
-commands you want to check on and talk to.
+It has no automatic restart policy; resuming a finished agent job is an action
+you choose in Sessions (`Ctrl-R`). Use pm2 or supervisord for servers that must
+stay up, and clilane for agents and long commands you want to check on and talk
+to.
 
 ## See also
 
@@ -421,8 +423,8 @@ the launch identity changed, clilane refuses automatic resume; use Claude's
 native session picker with the original profile instead.
 
 Codex and OMP print a resume command with their conversation id when they exit.
-clilane reads that id from the end of the job's own log, so `Ctrl-R` on such a
-job shows `resume recorded ID` and reopens that exact conversation. `status`
+clilane reads that id from the end of the job's own log, so `Ctrl-R` on an
+eligible job can show `resume recorded ID` and reopen that conversation. `status`
 shows it as `conversation:` and `history --json` as `session_id`. Nothing is
 recorded while the agent runs, so a job that never printed the line has no id.
 
