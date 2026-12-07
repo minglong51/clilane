@@ -29,6 +29,16 @@ finally:
     sys.path.pop(0)
 
 
+# An external process (here, the test runner itself) must never bind to the
+# task. Which refusal it gets depends on the host's process tree: reaching
+# pid 1 gives task-process-not-owned, an ancestor owned by another user (for
+# example sshd or sudo) gives task-process-invalid, and a very deep tree gives
+# task-ancestry-limit. The test asserts refusal with one of these errors
+# rather than predicting which, so the assertion does not depend on which of
+# these three refusals the host produces.
+EXTERNAL_PROCESS_ERRORS = frozenset({"task-process-invalid", "task-process-not-owned", "task-ancestry-limit"})
+
+
 class ObserverFixture(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory(prefix="codex-observer-test-")
@@ -536,7 +546,14 @@ class TaskBindingTests(ObserverFixture):
     def test_identical_record_replacement_is_rejected(self) -> None:
         environment, path, record = self.environment_and_record()
         original = path.read_bytes()
+        retained: list[Path] = []
         def replace_record(*_args: Any) -> bytes:
+            # Keep every replaced inode linked so the filesystem cannot hand the
+            # same inode number back to a later replacement within one
+            # timestamp tick, which would make the swap undetectable.
+            keep = path.with_suffix(f".retained-{len(retained)}")
+            os.link(path, keep)
+            retained.append(keep)
             replacement = path.with_suffix(".replacement")
             replacement.write_bytes(original)
             replacement.chmod(0o600)
@@ -725,8 +742,9 @@ class TaskBindingIntegrationTests(unittest.TestCase):
                 self.assertTrue(output.exists(), "managed task failed to establish live proof")
                 self.assertEqual(json.loads(output.read_bytes()), {"generation": expected, "child_generation": expected, "child_returncode": 0})
                 binding_environment = {**environment, "CLILANE_TASK_ID": record["id"]}
-                with self.assertRaisesRegex(codex_observer.ObserverError, "^task-process-not-owned$"):
+                with self.assertRaises(codex_observer.ObserverError) as refused:
                     codex_observer.TaskBinding.from_environment(binding_environment)
+                self.assertIn(str(refused.exception), EXTERNAL_PROCESS_ERRORS)
                 release.touch()
                 deadline = time.monotonic() + 5
                 while True:
