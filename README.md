@@ -1,12 +1,12 @@
-# CLI Lane
+# clilane
 
 [![Smoke](https://github.com/minglong51/clilane/actions/workflows/smoke.yml/badge.svg)](https://github.com/minglong51/clilane/actions/workflows/smoke.yml)
 
-CLI Lane is a background manager for CLI agents and other long-running
-commands, built on an isolated tmux server rather than a new multiplexer. Each
-task gets a named lane. `stop` and `rm` re-check the recorded process start
-time and session before they signal anything, so a reused pid is refused
-instead of being treated as the original task. If that tmux server dies, the
+clilane is a process manager for CLI agents and other long-running commands,
+built on an isolated tmux server. Each task runs in its own named lane. `stop`
+and `rm` re-check the recorded process start time and session before they
+signal anything, so a reused pid is refused instead of being treated as the
+original task. If that tmux server dies, the
 lane is not reattached; the log stays on disk and `orphans` lists it. `ps`
 drops the lane. `history` still has the id, and `log` reads that id. Reconnect
 over SSH, Mosh, or Termius to inspect, attach, send input, or stop a task.
@@ -24,16 +24,43 @@ the Python standard library only, MIT, macOS and Linux.
 
 ![Start a lane, attach, keep the log after the isolated tmux server dies, then stop and remove a named task](docs/demo.gif)
 
-## How is this different from herdr / tmux / nohup / pueue?
+## Quickstart
 
-**herdr** is an agent-native multiplexer: it owns the terminal, marks panes
+> [!WARNING]
+> clilane needs **tmux 3.6 or newer**. Check with `tmux -V`. On older tmux,
+> `clilane run` refuses to start; on tmux 3.5a it prints:
+> `clilane: tmux 3.6 or newer is required; older servers can crash under the switcher and lose every lane; found tmux 3.5a`
+> Distribution packages can be too old (Ubuntu 24.04 apt ships 3.4, Debian 13
+> ships 3.5a); use `brew install tmux` or build a release, as described in
+> [Ubuntu 24.04](#ubuntu-2404).
+
+```bash
+brew install minglong51/tap/clilane   # or install from the repository, below
+tmux -V                               # must print 3.6 or newer
+clilane run demo -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
+clilane ps
+clilane read demo                     # prints: hello
+```
+
+`run` can return before the command has printed anything, so if the first
+`read demo` is empty, run it again. When you are done:
+
+```bash
+clilane stop demo && clilane rm demo
+```
+
+Run `clilane` with no arguments to open Sessions, the switcher across lanes.
+
+## How is this different from herdr / tmux / nohup / pueue / pm2 / supervisord?
+
+**herdr** is an agent-native terminal workspace: it owns the terminal, marks panes
 working, blocked, or idle, and can control agents across machines in one
 window. clilane does not do that. It sits on a dedicated tmux server started
 with `-f /dev/null`, nests inside the tmux you already use, and reports process
 lifecycle. The switcher can add a Codex-only screen marker from text in that
 pane; that is not control of working, blocked, and idle agents. Choose herdr
 if you want a new runtime. Choose clilane if you want named lanes, with
-`stop` and `rm` re-checking process identity, without switching multiplexers.
+`stop` and `rm` re-checking process identity, while staying in tmux.
 
 **tmux** already keeps processes alive after detach. clilane adds named tasks,
 a switcher (`clilane` / `clilane hub`), `send` / `key`, `--on-exit`, persistent
@@ -48,6 +75,17 @@ that `orphans` still lists after the server dies, or a fleet snapshot.
 **pueue** is a queue for non-interactive shell commands. clilane starts a task
 immediately or not at all, and it is built for interactive TTYs you can attach
 to. It is not a scheduler.
+
+**pm2** and **supervisord** are process managers for services. They run
+programs in the background and can be configured to restart them when they exit
+and to start them at boot. Those programs run without a terminal: output goes
+to log files, so a full-screen interactive program has nothing to draw on.
+clilane is a process manager for interactive programs: each lane is a real
+terminal (a tmux pane) that you can `attach` to, `read`, and `send` input to.
+It has no automatic restart policy; resuming a finished agent job is an action
+you choose in Sessions (`Ctrl-R`). Use pm2 or supervisord for servers that must
+stay up, and clilane for agents and long commands you want to check on and talk
+to.
 
 ## See also
 
@@ -78,7 +116,7 @@ Laptop / Termius / another node
 - `tail` for persistent log reading
 - OpenSSH and key-based host access for `clilane fleet`
 
-CLI Lane uses only the Python standard library. The lifecycle, fleet, and
+clilane uses only the Python standard library. The lifecycle, fleet, and
 interactive switcher paths are verified on macOS and Ubuntu in CI, both on
 tmux 3.7. tmux 3.6 is required because the 3.4 and 3.5 servers can crash while
 the switcher opens and closes its popup, which ends every lane on that server
@@ -192,7 +230,7 @@ the complete argument vector and cannot be combined with raw `-- COMMAND`.
 the same 1–64-character safe-name grammar as task names.
 
 The child environment starts with the present values of `HOME`, `PATH`, `USER`,
-`LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, and `LC_CTYPE`. CLI Lane then
+`LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, and `LC_CTYPE`. clilane then
 copies the keys named by `env.inherit` and applies `env.set`, which takes
 precedence. A missing inherited key fails the launch. `TERM`, `TMUX`,
 `TMUX_PANE`, `CLILANE_*`, and `AGT_*` are reserved. Keys ending in `_TOKEN`,
@@ -201,7 +239,7 @@ precedence. A missing inherited key fails the launch. `TERM`, `TMUX`,
 
 The strict schema-v1 file is limited to 256 KiB. It must be a regular,
 non-symlink file owned by the current user and not writable by group or others.
-The fully materialized launch must also fit CLI Lane's portable 64 KiB launch
+The fully materialized launch must also fit clilane's portable 64 KiB launch
 budget. Profiles provide environment isolation, not a security sandbox. The
 command still runs with your Unix user's permissions.
 
@@ -213,7 +251,7 @@ table refreshing. `clilane fleet status HOST:TASK` and
 deliberately read-only: it cannot start, attach, send to, stop, or remove a
 remote task.
 
-Install CLI Lane on every host. The fleet commands consume the remote side's
+Install clilane on every host. The fleet commands consume the remote side's
 existing `list --json`, `status --json`, and `log` output, so hosts on older
 releases keep answering newer clients.
 
@@ -226,7 +264,7 @@ ssh agent-host true
 
 On the machine where you run `fleet`, mark that machine as `local` and add any
 hosts it can reach as `ssh`. The names are display labels, and each destination
-is an SSH alias. CLI Lane has no built-in knowledge of your machines, roles, or
+is an SSH alias. clilane has no built-in knowledge of your machines, roles, or
 network topology.
 
 Create `~/.config/clilane/fleet.json`:
@@ -252,7 +290,7 @@ The config must contain exactly one `local` entry. Each `ssh` destination must b
 a plain SSH-config alias. Host names and destinations must begin with an ASCII
 letter or number; their remaining characters may be letters, numbers, dots,
 dashes, or underscores, up to 64 characters total. A config may contain at most
-32 hosts; unknown fields and schema versions are rejected. CLI Lane never
+32 hosts; unknown fields and schema versions are rejected. clilane never
 enumerates your SSH config or probes hosts that are not listed.
 
 Run the fleet snapshot:
@@ -330,7 +368,7 @@ Press **Ctrl-B once** to open Sessions, use **Up/Down** to choose, and press
 or click them. The top bar’s **Back to sessions** button opens the same list.
 Use the Control key on both Mac and PC keyboards. Everyday navigation needs no
 Command, Option, Fn, or Page keys. Windows Terminal clients can use WSL or SSH to
-a machine running CLI Lane; CLI Lane itself requires a Unix environment and tmux.
+a machine running clilane; clilane itself requires a Unix environment and tmux.
 
 **Upgrading from 0.18:** `Ctrl-B` opens Sessions immediately; the extra `w` and
 other prefix letters are no longer needed. Choose the next job, Help, or Leave CliLane
@@ -338,7 +376,7 @@ in the list. `Ctrl-Q` reaches the agent's native command, including
 OMP's follow-up action. Modified Tab/Page keys
 also stay with the terminal or agent. In current OMP, `Ctrl-D` exits when the editor
 is empty; with a draft it deletes forward. `Ctrl-C` leaves first-run setup and
-enters chat. Leaving CliLane keeps OMP running.
+enters chat. Leaving clilane keeps OMP running.
 
 | Key | Behavior |
 | --- | --- |
@@ -351,23 +389,23 @@ enters chat. Leaving CliLane keeps OMP running.
 | `Space` | With an empty composer, preview the selected job. Type in a live preview to reply to that job. `Space` again closes an empty preview. |
 | `Ctrl-R` | Explicitly resume or rerun the selected finished job using the action shown. See resume behavior below. The previous log becomes the new job's `.previous` log until it rotates. |
 | `Ctrl-X` | Ask to stop a running job or remove a finished one. `Enter` confirms; `Esc` cancels. The confirmation has no timer. |
-| `Esc` / `Ctrl-C` in Sessions | Close help or a preview, otherwise return to the source job or leave Sessions. Drafts are preserved until you leave CliLane; leaving asks before discarding them. Replies stay with their own job when selection changes. |
-| `Ctrl-Q` in Sessions | Leave CliLane, keeping jobs running. If drafts exist, `Enter` confirms discarding them and `Esc` cancels. |
+| `Esc` / `Ctrl-C` in Sessions | Close help or a preview, otherwise return to the source job or leave Sessions. Drafts are preserved until you leave clilane; leaving asks before discarding them. Replies stay with their own job when selection changes. |
+| `Ctrl-Q` in Sessions | Leave clilane, keeping jobs running. If drafts exist, `Enter` confirms discarding them and `Esc` cancels. |
 | `Left` / `Right` | Move the composer cursor. With an empty composer, `Right` opens the selected pane or New session. |
 | `Ctrl-A` / `Ctrl-E`, `Home` / `End` | Move to the beginning / end of the composer. |
 | `Ctrl-Left` / `Ctrl-Right`, `Option-Left` / `Option-Right` | Move by word when the terminal forwards these keys. Option-b/f also work when Option sends Meta. |
 | `Ctrl-W` / `Option-Delete` | Erase the previous word. |
 | `Delete` (PC) / `Fn-Delete` (Mac) | Delete the next character. |
-| `Ctrl-D` in Sessions | Delete the next character; with an empty composer, request to leave CliLane. |
+| `Ctrl-D` in Sessions | Delete the next character; with an empty composer, request to leave clilane. |
 | `Ctrl-K`, `Ctrl-U`, `Ctrl-Y` | Erase to the end, clear the draft, or paste the last cut text. |
 | `Left` / `Right` in an agent | At a recognized empty Claude, Codex, Kimi, OMP, or Kiro prompt, switch running sessions. Drafts, native menus, and copy mode retain ordinary arrows. If a prompt layout is not recognized, use `Ctrl-B` or click Back to sessions. |
 
 Drafts are temporary and belong to the attached client. Reopening Sessions restores
-them; leaving CliLane discards them after confirmation. Once Sessions is visible,
+them; leaving clilane discards them after confirmation. Once Sessions is visible,
 pressing `Ctrl-B` again returns and sends a literal Control-B to the source agent. Use `Esc` to return
 without sending a key.
 Inside an outer tmux with its default prefix, press `Ctrl-B` twice to
-reach CLI Lane's Sessions; the first prefix is handled by the outer tmux.
+reach clilane's Sessions; the first prefix is handled by the outer tmux.
 
 OMP and Kiro arrow navigation is enabled only for recognized empty-editor layouts.
 It was checked with OMP 18.16.0 and Kiro 3.1.0’s V2 and V3 interfaces on macOS.
@@ -381,12 +419,12 @@ pre-filled, and unrecognized command variants keep first-message entry inside Ki
 
 Tracked Claude jobs resume the conversation recorded at a clean native exit, using
 the original profile and launch environment. If that exit record is missing or
-the launch identity changed, CLI Lane refuses automatic resume; use Claude's
+the launch identity changed, clilane refuses automatic resume; use Claude's
 native session picker with the original profile instead.
 
 Codex and OMP print a resume command with their conversation id when they exit.
-CLI Lane reads that id from the end of the job's own log, so `Ctrl-R` on such a
-job shows `resume recorded ID` and reopens that exact conversation. `status`
+clilane reads that id from the end of the job's own log, so `Ctrl-R` on an
+eligible job can show `resume recorded ID` and reopen that conversation. `status`
 shows it as `conversation:` and `history --json` as `session_id`. Nothing is
 recorded while the agent runs, so a job that never printed the line has no id.
 
@@ -412,8 +450,8 @@ next 20. Set `CLILANE_HUB_HISTORY` to change the batch size. Nothing is removed
 by hiding it: `list`, `log`, and `rm` see every job, and `Ctrl-X` removes one.
 
 The dashboard identifies jobs started from a terminal as `LOCAL` and jobs started
-by OpenClaw or another automation lane as `BOT`. All of them are ordinary CLI Lane
-tasks on the current host and tmux socket. CLI Lane does not import unrelated
+by OpenClaw or another automation lane as `BOT`. All of them are ordinary clilane
+tasks on the current host and tmux socket. clilane does not import unrelated
 processes or historical conversations from an agent's own session store.
 
 Selecting New session and pressing `Enter` with an empty composer opens any
@@ -424,7 +462,7 @@ The message is not stored in the command arguments or task metadata. It can stil
 appear in the terminal log, just as if you had typed it directly into the agent.
 
 When the optional `~/.config/clilane/hub.json` file is absent (or absent under
-`$XDG_CONFIG_HOME`), CLI Lane discovers installed Codex, Kimi, Claude, OMP, Kiro CLI,
+`$XDG_CONFIG_HOME`), clilane discovers installed Codex, Kimi, Claude, OMP, Kiro CLI,
 Gemini, OpenCode, Copilot, Aider, Amp, Goose, Pi, Cursor Agent, Droid, Qwen Code,
 and Hermes commands from the shell PATH captured when the switcher opens. New
 sessions start in the directory where you ran `clilane`; returning from a managed
@@ -453,19 +491,19 @@ opens. An explicit-cwd profile requires `dir`; a fixed-cwd profile forbids it.
 clean environment. Discovered presets and schema-v1 configs remain accepted with
 their legacy raw environment behavior.
 
-CLI Lane rereads schema-v2 presets and profiles immediately before launch. If the
+clilane rereads schema-v2 presets and profiles immediately before launch. If the
 selected preset, profile, or resolved directory changed while the menu was open,
 reopen the switcher. Every preset still starts an ordinary task, so `list`, `log`,
 `stop`, and the fleet commands all see it.
 
-The switcher runs on CLI Lane's own tmux server, so it nests safely inside your
+The switcher runs on clilane's own tmux server, so it nests safely inside your
 normal tmux: your prefix, configuration, and other panes are untouched, and both
 survive a dropped connection independently.
 
 ## SSH, Mosh, and tmux
 
 Tasks live on the host, so disconnecting SSH, Mosh, or Termius does not stop them
-while that host and CLI Lane's dedicated tmux server remain alive.
+while that host and clilane's dedicated tmux server remain alive.
 
 From an interactive remote login:
 
@@ -475,15 +513,15 @@ clilane ps
 clilane attach codex-project
 ```
 
-For a one-shot command whose non-login PATH does not include CLI Lane or Homebrew,
+For a one-shot command whose non-login PATH does not include clilane or Homebrew,
 invoke a login shell:
 
 ```bash
 ssh agent-host 'zsh -lc "clilane ps"'
 ```
 
-`attach` removes inherited outer-tmux variables before connecting to CLI Lane's
-isolated server. CLI Lane starts that server with `-f /dev/null`, so it does not
+`attach` removes inherited outer-tmux variables before connecting to clilane's
+isolated server. clilane starts that server with `-f /dev/null`, so it does not
 load or alter your normal tmux configuration. The default internal socket remains
 named `agt` for compatibility with tasks created before the project was renamed.
 
@@ -530,7 +568,7 @@ underscores.
 
 ## States and local JSON
 
-CLI Lane reports process lifecycle rather than semantic agent state:
+clilane reports process lifecycle rather than semantic agent state:
 
 - `initializing`
 - `running`
@@ -574,13 +612,13 @@ logs under `~/.local/state/agt` remain readable for compatibility.
 
 ## Security and logging
 
-- Commands run as exact argument vectors through `execvpe`; CLI Lane does not
+- Commands run as exact argument vectors through `execvpe`; clilane does not
   insert a shell. Run `sh -lc` explicitly when you want pipelines or redirection.
 - Profiles provide environment isolation, not a security sandbox. Every task
   still runs with your Unix user's permissions.
 - Raw, discovered, and hub-v1 launches receive a filtered snapshot of the
   launching environment. Profile launches receive only the baseline keys,
-  explicitly inherited keys, literal assignments, and CLI Lane/tmux runtime
+  explicitly inherited keys, literal assignments, and clilane/tmux runtime
   keys. Inherited values are not written to task records or the hub selection
   digest, but the child can expose them through terminal output and logs.
 - Logs contain raw terminal bytes, ANSI controls, and potentially sensitive
@@ -599,7 +637,7 @@ logs under `~/.local/state/agt` remain readable for compatibility.
 - Fleet config cannot inject SSH flags or remote commands. Connection details
   belong in your normal SSH config. Treat that config as trusted: connection
   plumbing such as `ProxyCommand`, `KnownHostsCommand`, and `Match exec` can run
-  local programs before CLI Lane connects.
+  local programs before clilane connects.
 
 ## Troubleshooting
 
@@ -622,8 +660,8 @@ logs under `~/.local/state/agt` remain readable for compatibility.
 
 ## Limitations
 
-- Only tasks started through CLI Lane are visible.
-- Each host exposes one Unix user's selected CLI Lane tmux socket.
+- Only tasks started through clilane are visible.
+- Each host exposes one Unix user's selected clilane tmux socket.
 - A dead tmux server is not brought back with the old lane attached, and a
   reboot does not adopt a running task. `ps` stops listing it. The log stays
   on disk and `orphans` lists it. `log` and `status` then need the id from
@@ -634,7 +672,7 @@ logs under `~/.local/state/agt` remain readable for compatibility.
 - A descendant that creates a new POSIX session can escape lifecycle control.
 - No queueing, by design: a task starts immediately or not at all. Sequential
   workflows compose from `run --wait` and `--on-exit`; anything beyond that
-  belongs in a real scheduler running above CLI Lane, not inside it.
+  belongs in a real scheduler running above clilane, not inside it.
 - No cross-host mutation, retries, dependency graphs, notifications beyond
   `--on-exit`, web UI, or automatic SSH-host discovery.
 - Fleet snapshots are point-in-time; a task can change immediately afterward.
