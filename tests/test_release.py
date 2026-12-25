@@ -129,6 +129,8 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertIn("- os: ubuntu-latest", smoke)
         self.assertIn("python3 -m unittest -v tests.test_profiles", smoke)
         self.assertIn("python3 -m unittest -v tests.test_release", smoke)
+        self.assertIn('clilane log "$crash_id"', smoke)
+        self.assertIn("ci-crash-marker", smoke)
         self.assertRegex(release, r"(?m)^    needs: smoke$")
         self.assertIn(
             "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')",
