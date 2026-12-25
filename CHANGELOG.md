@@ -17,7 +17,7 @@ tags; pull request numbers are in parentheses.
 
 ### Changed
 
-- CI crash recovery now reads `ci-crash-marker` back through `clilane log <id>` after the isolated tmux server is killed. `scripts/measure_crash_recovery.py` repeats that isolated `kill -9` trial and reports orphan discovery, marker retrieval, recorded outcome, and cleanup.
+- CI crash recovery now reads `ci-crash-marker` back through `clilane log <id>` after the isolated tmux server is killed. `scripts/measure_crash_recovery.py` repeats that isolated `kill -9` trial and reports orphan discovery, marker retrieval, recorded outcome, and cleanup. Failed `orphans` or `status` queries fail the measurement, and cleanup uses the isolated tmux socket instead of a remembered PID.
 
 ## [0.23.2] - 2026-11-22
 

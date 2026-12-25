@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLILANE = ROOT / "bin" / "clilane"
 MARKER = "crash-recovery-marker"
 TASK_NAME = "crash-probe"
+FAILED_OUTCOMES = {"unreadable"}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -122,16 +123,31 @@ def kill_isolated_server(pid: int) -> None:
     raise RuntimeError(f"isolated tmux server pid {pid} stayed alive after kill -9")
 
 
+def list_orphans(
+    clilane: Path,
+    environment: dict[str, str],
+    timeout: float,
+) -> list[dict[str, object]]:
+    listed = run_cli(clilane, ["orphans", "--json"], environment, timeout)
+    if listed.returncode != 0:
+        detail = listed.stderr.strip() or listed.stdout.strip() or "orphans query failed"
+        raise RuntimeError(detail)
+    try:
+        payload = json.loads(listed.stdout)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"orphans query returned invalid JSON: {error}") from error
+    orphans = payload.get("orphans")
+    if not isinstance(orphans, list):
+        raise RuntimeError("orphans query returned no orphans list")
+    return orphans
+
+
 def find_orphan_id(
     clilane: Path,
     environment: dict[str, str],
     timeout: float,
 ) -> str | None:
-    listed = run_cli(clilane, ["orphans", "--json"], environment, timeout)
-    if listed.returncode != 0:
-        return None
-    payload = json.loads(listed.stdout)
-    for orphan in payload.get("orphans", []):
+    for orphan in list_orphans(clilane, environment, timeout):
         if orphan.get("name") == TASK_NAME:
             return str(orphan["id"])
     return None
@@ -145,13 +161,28 @@ def recorded_outcome(
 ) -> str:
     status = run_cli(clilane, ["status", task_id, "--json"], environment, timeout)
     if status.returncode != 0:
-        return "unreadable"
-    payload = json.loads(status.stdout)
+        detail = status.stderr.strip() or status.stdout.strip() or "status query failed"
+        raise RuntimeError(detail)
+    try:
+        payload = json.loads(status.stdout)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"status query returned invalid JSON: {error}") from error
     state = str(payload.get("state") or "unknown")
     signal_name = payload.get("signal")
     if signal_name:
         return f"{state}/{signal_name}"
     return state
+
+
+def kill_tmux_socket(socket: str, environment: dict[str, str]) -> None:
+    subprocess.run(
+        ["tmux", "-L", socket, "-f", "/dev/null", "kill-server"],
+        env=environment,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+        check=False,
+    )
 
 
 def trial(
@@ -181,6 +212,7 @@ def trial(
         "cleanup": "fail",
     }
     server_pid: int | None = None
+    server_confirmed_dead = False
     try:
         launched = run_cli(
             clilane,
@@ -193,6 +225,7 @@ def trial(
         task_id = wait_for_marker(clilane, environment, timeout)
         server_pid = tmux_server_pid(environment, timeout)
         kill_isolated_server(server_pid)
+        server_confirmed_dead = True
         time.sleep(0.2)
 
         orphan_id = find_orphan_id(clilane, environment, timeout)
@@ -209,21 +242,33 @@ def trial(
             result["cleanup"] = "pass"
         return result
     finally:
-        run_cli(clilane, ["rm", TASK_NAME, "--force", "--grace", "0"], environment, 5)
-        run_cli(clilane, ["clean", "--orphans"], environment, 5)
-        if server_pid is not None:
-            try:
-                os.kill(server_pid, signal.SIGKILL)
-            except OSError:
-                pass
-        subprocess.run(
-            ["tmux", "-L", socket, "-f", "/dev/null", "kill-server"],
-            env=environment,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        shutil.rmtree(root, ignore_errors=True)
+        try:
+            run_cli(clilane, ["rm", TASK_NAME, "--force", "--grace", "0"], environment, 5)
+        except Exception:
+            pass
+        try:
+            run_cli(clilane, ["clean", "--orphans"], environment, 5)
+        except Exception:
+            pass
+        try:
+            # Never SIGKILL server_pid here: after the crash it may already be
+            # gone and later reused. kill-server targets this isolated socket.
+            # server_confirmed_dead records that the crash kill already observed
+            # the original server exit.
+            kill_tmux_socket(socket, environment)
+        except Exception:
+            pass
+        try:
+            shutil.rmtree(root, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def trial_failed(row: dict[str, str]) -> bool:
+    if row["orphans"] != "pass" or row["log"] != "pass" or row["cleanup"] != "pass":
+        return True
+    outcome = row["outcome"]
+    return outcome in FAILED_OUTCOMES or outcome.startswith("error:")
 
 
 def print_table(rows: list[dict[str, str]]) -> None:
@@ -286,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
                 "cleanup": "fail",
             }
         rows.append(row)
-        if row["orphans"] != "pass" or row["log"] != "pass" or row["cleanup"] != "pass":
+        if trial_failed(row):
             failed = True
     print_table(rows)
     return 1 if failed else 0

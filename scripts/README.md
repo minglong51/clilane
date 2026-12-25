@@ -54,7 +54,10 @@ marker, `kill -9`s that server, and records four public-CLI results:
 
 The saved outcome can remain `unknown` if the supervisor dies before it can
 store an exit. A `failed` / `SIGHUP` record is also possible. Neither result
-means the original process kept running.
+means the original process kept running. A failed `orphans` or `status` query
+is an explicit trial failure, and the script exits non-zero if any trial check
+or cleanup verification fails. Cleanup uses `tmux -L <socket> kill-server`
+instead of signaling a remembered PID.
 
 ```bash
 python3 scripts/measure_crash_recovery.py          # default 20 trials

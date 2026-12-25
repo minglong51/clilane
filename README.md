@@ -41,7 +41,12 @@ clilane run demo -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
 clilane ps
 # `run` can return before the command has printed. Poll with a bound.
 i=0
-until clilane read demo | grep -Fq hello; do
+demo_output=""
+while true; do
+  demo_output="$(clilane read demo)"
+  if printf '%s\n' "$demo_output" | grep -Fq hello; then
+    break
+  fi
   i=$((i + 1))
   if [ "$i" -ge 50 ]; then
     echo "demo did not print hello after 50 reads" >&2
@@ -51,7 +56,7 @@ until clilane read demo | grep -Fq hello; do
   fi
   sleep 0.2
 done
-clilane read demo                     # prints: hello
+printf '%s\n' "$demo_output"          # prints: hello
 ```
 
 When you are done:
@@ -153,18 +158,24 @@ To build the same tmux 3.7c release CI uses, from the upstream tarball:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y bison libevent-dev libncurses-dev pkg-config curl
-TMUX_SOURCE_VERSION=3.7c
-TMUX_SOURCE_SHA256=7c60cae9a0e25288e2e24750aafc9e8800fc7fd4555e447e1b29ee4201cfb3bf
-archive="/tmp/tmux-$TMUX_SOURCE_VERSION.tar.gz"
-curl -fsSL -o "$archive" \
-  "https://github.com/tmux/tmux/releases/download/$TMUX_SOURCE_VERSION/tmux-$TMUX_SOURCE_VERSION.tar.gz"
-printf '%s  %s\n' "$TMUX_SOURCE_SHA256" "$archive" | sha256sum -c -
-tar -xzf "$archive" -C /tmp
-cd "/tmp/tmux-$TMUX_SOURCE_VERSION"
-./configure --prefix="$HOME/.local"
-make -j"$(nproc)"
-make install
+sudo apt-get install -y build-essential bison libevent-dev libncurses-dev pkg-config curl
+(
+  set -euo pipefail
+  TMUX_SOURCE_VERSION=3.7c
+  TMUX_SOURCE_SHA256=7c60cae9a0e25288e2e24750aafc9e8800fc7fd4555e447e1b29ee4201cfb3bf
+  build_dir="$(mktemp -d)"
+  cleanup() { rm -rf "$build_dir"; }
+  trap cleanup EXIT
+  archive="$build_dir/tmux-$TMUX_SOURCE_VERSION.tar.gz"
+  curl -fsSL -o "$archive" \
+    "https://github.com/tmux/tmux/releases/download/$TMUX_SOURCE_VERSION/tmux-$TMUX_SOURCE_VERSION.tar.gz"
+  printf '%s  %s\n' "$TMUX_SOURCE_SHA256" "$archive" | sha256sum -c -
+  tar -xzf "$archive" -C "$build_dir"
+  cd "$build_dir/tmux-$TMUX_SOURCE_VERSION"
+  ./configure --prefix="$HOME/.local"
+  make -j"$(nproc)"
+  make install
+)
 export PATH="$HOME/.local/bin:$PATH"
 tmux -V                               # must print tmux 3.7c
 ```
@@ -217,16 +228,22 @@ You can immediately see and inspect it:
 clilane ps
 clilane status demo
 i=0
-until clilane read demo | grep -Fq hello; do
+demo_output=""
+while true; do
+  demo_output="$(clilane read demo)"
+  if printf '%s\n' "$demo_output" | grep -Fq hello; then
+    break
+  fi
   i=$((i + 1))
   if [ "$i" -ge 50 ]; then
     echo "demo did not print hello after 50 reads" >&2
     clilane status demo >&2 || true
+    clilane log demo --lines 20 >&2 || true
     exit 1
   fi
   sleep 0.2
 done
-clilane read demo
+printf '%s\n' "$demo_output"
 ```
 
 Attach to its terminal when you need full interaction. Press `Ctrl-B` once to
