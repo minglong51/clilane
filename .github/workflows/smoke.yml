@@ -332,8 +332,11 @@ jobs:
           sleep 1
           test "$(./bin/clilane list)" = "no tasks"
           ./bin/clilane orphans | grep -Fq ci-crash
+          crash_id="$(./bin/clilane orphans --json | python3 -c 'import json,sys; orphans=json.load(sys.stdin)["orphans"]; assert len(orphans)==1, orphans; print(orphans[0]["id"])')"
+          ./bin/clilane log "$crash_id" --lines 20 | grep -Fq ci-crash-marker
           ./bin/clilane clean
           test -f "$crash_log"
+          ./bin/clilane log "$crash_id" --lines 20 | grep -Fq ci-crash-marker
           ./bin/clilane clean --orphans
           test ! -f "$crash_log"
           test "$(./bin/clilane orphans)" = "no orphaned tasks"

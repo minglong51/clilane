@@ -29,21 +29,37 @@ the Python standard library only, MIT, macOS and Linux.
 > [!WARNING]
 > clilane needs **tmux 3.6 or newer**. Check with `tmux -V`. On older tmux,
 > `clilane run` refuses to start; on tmux 3.5a it prints:
-> `clilane: tmux 3.6 or newer is required; older servers can crash under the switcher and lose every lane; found tmux 3.5a`
+> `clilane: tmux 3.6 or newer is required; older servers can crash under the switcher and lose every lane; found tmux 3.5a. Install tmux 3.6 or newer and put that binary first on PATH, then confirm with tmux -V. Ubuntu 24.04 apt ships tmux 3.4 and Debian 13 ships tmux 3.5a; use brew install tmux or build a release tarball as described in the README.`
 > Distribution packages can be too old (Ubuntu 24.04 apt ships 3.4, Debian 13
 > ships 3.5a); use `brew install tmux` or build a release, as described in
-> [Ubuntu 24.04](#ubuntu-2404).
+> [Ubuntu 24.04 and Debian 13](#ubuntu-2404-and-debian-13).
 
 ```bash
 brew install minglong51/tap/clilane   # or install from the repository, below
 tmux -V                               # must print 3.6 or newer
 clilane run demo -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
 clilane ps
-clilane read demo                     # prints: hello
+# `run` can return before the command has printed. Poll with a bound.
+i=0
+demo_output=""
+while true; do
+  demo_output="$(clilane read demo)"
+  if printf '%s\n' "$demo_output" | grep -Fq hello; then
+    break
+  fi
+  i=$((i + 1))
+  if [ "$i" -ge 50 ]; then
+    echo "demo did not print hello after 50 reads" >&2
+    clilane status demo >&2 || true
+    clilane log demo --lines 20 >&2 || true
+    exit 1
+  fi
+  sleep 0.2
+done
+printf '%s\n' "$demo_output"          # prints: hello
 ```
 
-`run` can return before the command has printed anything, so if the first
-`read demo` is empty, run it again. When you are done:
+When you are done:
 
 ```bash
 clilane stop demo && clilane rm demo
@@ -89,10 +105,10 @@ to.
 
 ## See also
 
-For host-level CPU/RAM/GPU pressure and a guarded kill switch on discovered
-process trees (not token cost), see
-[agent-usage-manager](https://github.com/minglong51/agent-usage-manager). It is
-a companion, not part of clilane.
+[agent-usage-manager](https://github.com/minglong51/agent-usage-manager)
+monitors discovered agent process trees and host CPU/RAM/GPU pressure, and
+provides a guarded kill switch. It does not measure token cost. It is a
+companion, not part of clilane.
 
 ```text
 Laptop / Termius / another node
@@ -125,14 +141,46 @@ switcher and `clean` use the same check. Releases older than 3.3 also do not
 report the signal that ended a task, which would silently corrupt exit
 statuses.
 
-### Ubuntu 24.04
+### Ubuntu 24.04 and Debian 13
 
-Ubuntu 24.04 ships tmux 3.4 in apt. `clilane run` refuses 3.4 and 3.5. Install
-3.6 or newer and put that binary ahead of `/usr/bin` on `PATH`:
+Ubuntu 24.04 ships tmux 3.4 in apt. Debian 13 ships tmux 3.5a. `clilane run`
+refuses both. Install 3.6 or newer and put that binary ahead of `/usr/bin` on
+`PATH`.
 
-- Homebrew on Linux: `brew install tmux`
-- Or build a release from <https://github.com/tmux/tmux>
+Homebrew on Linux currently provides tmux 3.8a:
 
+```bash
+brew install tmux
+tmux -V
+```
+
+To build the same tmux 3.7c release CI uses, from the upstream tarball:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential bison libevent-dev libncurses-dev pkg-config curl
+(
+  set -euo pipefail
+  TMUX_SOURCE_VERSION=3.7c
+  TMUX_SOURCE_SHA256=7c60cae9a0e25288e2e24750aafc9e8800fc7fd4555e447e1b29ee4201cfb3bf
+  build_dir="$(mktemp -d)"
+  cleanup() { rm -rf "$build_dir"; }
+  trap cleanup EXIT
+  archive="$build_dir/tmux-$TMUX_SOURCE_VERSION.tar.gz"
+  curl -fsSL -o "$archive" \
+    "https://github.com/tmux/tmux/releases/download/$TMUX_SOURCE_VERSION/tmux-$TMUX_SOURCE_VERSION.tar.gz"
+  printf '%s  %s\n' "$TMUX_SOURCE_SHA256" "$archive" | sha256sum -c -
+  tar -xzf "$archive" -C "$build_dir"
+  cd "$build_dir/tmux-$TMUX_SOURCE_VERSION"
+  ./configure --prefix="$HOME/.local"
+  make -j"$(nproc)"
+  make install
+)
+export PATH="$HOME/.local/bin:$PATH"
+tmux -V                               # must print tmux 3.7c
+```
+
+Persist `$HOME/.local/bin` ahead of `/usr/bin` in your shell configuration.
 Check with `tmux -V` before `clilane run`.
 
 ## Install
@@ -143,6 +191,11 @@ Check with `tmux -V` before `clilane run`.
 brew install minglong51/tap/clilane
 clilane --version
 ```
+
+The [Homebrew formula](https://github.com/minglong51/homebrew-tap/blob/main/Formula/clilane.rb)
+installs only `bin/clilane`. It depends on Homebrew `python` and `tmux`.
+Homebrew's current `tmux` formula is 3.8a, which satisfies the 3.6 minimum.
+The formula does not install `scripts/`.
 
 ### From the repository
 
@@ -155,8 +208,10 @@ export PATH="$HOME/.local/bin:$PATH"
 clilane --version
 ```
 
-Persist the PATH change in your shell configuration if `~/.local/bin` is not
-already available in new shells.
+This copies only the single-file executable. Persist the PATH change in your
+shell configuration if `~/.local/bin` is not already available in new shells.
+Provider-qualification tools under `scripts/` stay in the checkout; see
+[scripts/README.md](scripts/README.md).
 
 ## Start and manage a task
 
@@ -172,7 +227,23 @@ You can immediately see and inspect it:
 ```bash
 clilane ps
 clilane status demo
-clilane read demo
+i=0
+demo_output=""
+while true; do
+  demo_output="$(clilane read demo)"
+  if printf '%s\n' "$demo_output" | grep -Fq hello; then
+    break
+  fi
+  i=$((i + 1))
+  if [ "$i" -ge 50 ]; then
+    echo "demo did not print hello after 50 reads" >&2
+    clilane status demo >&2 || true
+    clilane log demo --lines 20 >&2 || true
+    exit 1
+  fi
+  sleep 0.2
+done
+printf '%s\n' "$demo_output"
 ```
 
 Attach to its terminal when you need full interaction. Press `Ctrl-B` once to

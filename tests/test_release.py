@@ -129,6 +129,27 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertIn("- os: ubuntu-latest", smoke)
         self.assertIn("python3 -m unittest -v tests.test_profiles", smoke)
         self.assertIn("python3 -m unittest -v tests.test_release", smoke)
+        crash = step_script("Exercise wait, key, and orphan recovery")
+        kill_at = crash.index('kill -9 "$server_pid"')
+        first_log = crash.index(
+            './bin/clilane log "$crash_id" --lines 20 | grep -Fq ci-crash-marker'
+        )
+        clean_at = crash.index("./bin/clilane clean\n")
+        second_log = crash.index(
+            './bin/clilane log "$crash_id" --lines 20 | grep -Fq ci-crash-marker',
+            first_log + 1,
+        )
+        orphans_clean_at = crash.index("./bin/clilane clean --orphans")
+        self.assertEqual(
+            crash.count(
+                './bin/clilane log "$crash_id" --lines 20 | grep -Fq ci-crash-marker'
+            ),
+            2,
+        )
+        self.assertLess(kill_at, first_log)
+        self.assertLess(first_log, clean_at)
+        self.assertLess(clean_at, second_log)
+        self.assertLess(second_log, orphans_clean_at)
         self.assertRegex(release, r"(?m)^    needs: smoke$")
         self.assertIn(
             "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')",

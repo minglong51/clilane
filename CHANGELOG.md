@@ -8,10 +8,16 @@ tags; pull request numbers are in parentheses.
 ### Fixed
 
 - Linux test flakes: the observer integration test no longer assumes that an external process is always refused as `task-process-not-owned`, which failed when the suite ran under a process owned by another user. It now asserts that the external process is refused, with `task-process-invalid`, `task-process-not-owned`, or `task-ancestry-limit`, since which of these applies depends on the host's process tree. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
+- An older tmux now fails with the found version plus install and `PATH` guidance, instead of only naming the 3.6 floor.
 
 ### Documentation
 
 - The README opens with a quickstart and a tmux 3.6+ warning, compares clilane with pm2 and supervisord, and uses the lowercase name `clilane` in prose. The **Leave CliLane** menu label is quoted as the program shows it.
+- The quickstart waits, with a bound and explicit failure output, until the first `read demo` contains `hello`. Ubuntu 24.04 and Debian 13 now include a tested tmux 3.7c tarball build. `scripts/README.md` documents the provider-qualification tools that Homebrew and single-file installs do not ship.
+
+### Changed
+
+- CI crash recovery now reads `ci-crash-marker` back through `clilane log <id>` after the isolated tmux server is killed. `scripts/measure_crash_recovery.py` repeats that isolated `kill -9` trial and reports orphan discovery, marker retrieval, recorded outcome, and cleanup. Failed `orphans` or `status` queries fail the measurement, and cleanup uses the isolated tmux socket instead of a remembered PID.
 
 ## [0.23.2] - 2026-11-22
 

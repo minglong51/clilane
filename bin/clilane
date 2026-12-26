@@ -549,8 +549,11 @@ def ensure_tmux_version() -> None:
         floor = ".".join(str(part) for part in TMUX_MIN_VERSION)
         raise CliLaneError(
             f"tmux {floor} or newer is required; older servers can crash under the "
-            f"switcher and lose every lane; "
-            f"found {reported}"
+            f"switcher and lose every lane; found {reported}. "
+            f"Install tmux {floor} or newer and put that binary first on PATH, "
+            f"then confirm with tmux -V. Ubuntu 24.04 apt ships tmux 3.4 and "
+            f"Debian 13 ships tmux 3.5a; use brew install tmux or build a "
+            f"release tarball as described in the README."
         )
 
 
