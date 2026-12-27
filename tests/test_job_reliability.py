@@ -42,7 +42,7 @@ class JobReliabilityTests(unittest.TestCase):
         self.environment.update(
             CLILANE_STATE_HOME=str(self.root / "state"), CLILANE_TMUX_SOCKET=self.socket,
             TMUX_TMPDIR=str(self.tmux_root), XDG_CONFIG_HOME=str(self.root / "config"),
-            TERM="xterm-256color",
+            TERM="xterm-256color", CLILANE_CONFIRM="yes",
         )
         self.patches = [
             mock.patch.dict(os.environ, self.environment, clear=True),

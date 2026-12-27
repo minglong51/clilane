@@ -35,6 +35,7 @@ class TmuxVersionTests(unittest.TestCase):
                 CLILANE_TMUX_SOCKET=f"tmux-ver-{os.getpid()}",
                 TMUX_TMPDIR=str(root / "tmux-tmp"),
                 XDG_CONFIG_HOME=str(root / "config"),
+                CLILANE_CONFIRM="yes",
             )
             (root / "tmux-tmp").mkdir()
             return subprocess.run(

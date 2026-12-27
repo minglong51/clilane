@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 10
     env:
       CLILANE_TMUX_SOCKET: clilane-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      CLILANE_CONFIRM: "yes"
 
     steps:
       - name: Check out source
@@ -113,6 +114,9 @@ jobs:
 
       - name: Exercise clean profiles
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v tests.test_profiles
+
+      - name: Exercise reversibility classification and tool scanning
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v tests.test_reversibility
 
       - name: Exercise release workflow contract
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v tests.test_release
