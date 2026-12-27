@@ -38,9 +38,12 @@ clilane tools classify fs.write --args '{"capture_confirmed":true}' --json  # R1
 clilane tools classify fs.delete --json                         # R3
 clilane tools classify fs.delete --args '{"force":true}' --json # R4
 clilane tools classify mail.send --json                         # R4
-clilane tools classify clilane.send --args '{"no_enter":true}' --json  # R2
+clilane tools classify clilane.send --args '{"no_enter":true,"message":"hello"}' --json  # R2
+clilane tools classify clilane.send --args '{"no_enter":true,"message":"hello\n"}' --json # R4
 clilane tools classify clilane.send --args '{"no_enter":false}' --json # R4
+clilane tools classify clilane.key --args '{"keys":["C-m"]}' --json    # R4
 clilane tools classify db.query --args '{"query":"SELECT 1"}' --json   # R0
+clilane tools classify db.query --args '{"query":"SELECT * INTO t FROM u"}' --json  # R4
 ```
 
 `clilane run` is R4 because the launched command is unconstrained. `stop`,
@@ -56,8 +59,10 @@ then refuse unless one of these is true:
 - `CLILANE_CONFIRM=yes`
 - an interactive terminal answers `yes`
 
-R2 uses `allow` by default. To require confirmation for R2, write
-`$XDG_CONFIG_HOME/clilane/reversibility.json` or
+R2 uses `allow` by default. `escalate_from` may be `R0`–`R3` and is applied
+monotonically: `policy.r2: allow` cannot skip a lower `escalate_from`.
+`escalate_from: R4` is rejected so R3 always requires escalation. To require
+confirmation for R2, write `$XDG_CONFIG_HOME/clilane/reversibility.json` or
 `~/.config/clilane/reversibility.json`:
 
 ```json
@@ -68,6 +73,8 @@ R2 uses `allow` by default. To require confirmation for R2, write
   "tools": {}
 }
 ```
+
+Bare `clilane` uses the same R2 gate as `clilane hub`.
 
 The Sessions UI keeps its existing stop/remove confirmation. Hub launches
 inside Sessions are not a second CLI gate.

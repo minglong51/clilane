@@ -57,6 +57,7 @@ class ClassifierTests(unittest.TestCase):
 
     def test_argument_sensitive_write_delete_and_send(self) -> None:
         self.assertEqual(self.classify("fs.read"), "R0")
+        self.assertEqual(self.classify("fs.read", {"filename": "out.txt"}), "R4")
         self.assertEqual(self.classify("fs.write", {}), "R4")
         captured = clilane.classify_call("fs.write", {"capture_confirmed": True})
         self.assertEqual(captured.rclass, "R1")
@@ -71,14 +72,48 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(self.classify("db.query", {"query": "SELECT 1; DROP TABLE t"}), "R4")
         self.assertEqual(self.classify("db.query", {"query": "SELECT 1 -- hide"}), "R4")
         self.assertEqual(self.classify("db.query", {}), "R4")
+        self.assertEqual(
+            self.classify("db.query", {"query": "SELECT * INTO OUTFILE '/tmp/dump' FROM secrets"}),
+            "R4",
+        )
+        self.assertEqual(
+            self.classify("db.query", {"query": "SELECT * INTO new_table FROM users"}),
+            "R4",
+        )
+        self.assertEqual(self.classify("db.query", {"query": "SELECT 1 FOR UPDATE"}), "R4")
+        self.assertEqual(self.classify("db.query", {"query": "SELECT 1 FOR SHARE"}), "R4")
 
     def test_cli_send_key_stop_and_clean_are_argument_sensitive(self) -> None:
         self.assertEqual(self.classify("clilane.send", {"no_enter": True}), "R2")
+        self.assertEqual(
+            self.classify("clilane.send", {"no_enter": True, "message": "hello"}),
+            "R2",
+        )
+        self.assertEqual(
+            self.classify("clilane.send", {"no_enter": True, "message": "rm -rf /tmp/x\n"}),
+            "R4",
+        )
+        self.assertEqual(
+            self.classify("clilane.send", {"no_enter": True, "message": "line\r"}),
+            "R4",
+        )
+        self.assertEqual(
+            self.classify("clilane.send", {"no_enter": True, "message": 12}),
+            "R4",
+        )
         self.assertEqual(self.classify("clilane.send", {"no_enter": False}), "R4")
         self.assertEqual(self.classify("clilane.key", {"list": True}), "R0")
         self.assertEqual(self.classify("clilane.key", {"keys": ["Up"]}), "R2")
         self.assertEqual(self.classify("clilane.key", {"keys": ["C-c"]}), "R3")
+        self.assertEqual(self.classify("clilane.key", {"keys": ["C-d"]}), "R3")
+        self.assertEqual(self.classify("clilane.key", {"keys": ["C-\\"]}), "R3")
+        self.assertEqual(self.classify("clilane.key", {"keys": ["C-z"]}), "R3")
         self.assertEqual(self.classify("clilane.key", {"keys": ["Enter"]}), "R4")
+        self.assertEqual(self.classify("clilane.key", {"keys": ["C-m"]}), "R4")
+        self.assertEqual(self.classify("clilane.key", {"keys": ["C-j"]}), "R4")
+        self.assertEqual(self.classify("clilane.key", {"keys": ["M-Enter"]}), "R4")
+        self.assertEqual(self.classify("clilane.key", {"keys": ["C-M-m"]}), "R4")
+        self.assertEqual(self.classify("clilane.key", {"keys": ["M-C-j"]}), "R4")
         self.assertEqual(self.classify("clilane.stop", {}), "R3")
         self.assertEqual(self.classify("clilane.rm", {"force": True}), "R3")
         self.assertEqual(self.classify("clilane.clean", {"dry_run": True}), "R0")
@@ -190,6 +225,45 @@ class GateAndScannerTests(unittest.TestCase):
         self.assertEqual(classified.returncode, 0, classified.stderr)
         self.assertEqual(json.loads(classified.stdout)["class"], "R2")
 
+    def test_policy_is_monotonic_and_rejects_escalate_from_r4(self) -> None:
+        allow_r2 = clilane.ReversibilityPolicy(r2="allow", escalate_from="R2")
+        ask_from_r1 = clilane.ReversibilityPolicy(r2="allow", escalate_from="R1")
+        deny_r2 = clilane.ReversibilityPolicy(r2="deny", escalate_from="R3")
+        r1 = clilane.classify_call("clilane.rename", {"target": "demo"})
+        r2 = clilane.classify_call("clilane.send", {"no_enter": True, "message": "hello"})
+        r3 = clilane.classify_call("clilane.stop", {})
+        self.assertEqual(clilane.reversibility_decision(r2, allow_r2), "ask")
+        self.assertEqual(clilane.reversibility_decision(r1, ask_from_r1), "ask")
+        self.assertEqual(clilane.reversibility_decision(r2, ask_from_r1), "ask")
+        self.assertEqual(clilane.reversibility_decision(r3, ask_from_r1), "ask")
+        self.assertEqual(clilane.reversibility_decision(r2, deny_r2), "deny")
+
+        self.write_json(
+            self.config / "clilane" / "reversibility.json",
+            {
+                "schema_version": 1,
+                "prompt_version": "1.0.0",
+                "policy": {"r2": "allow", "escalate_from": "R4"},
+                "tools": {},
+            },
+        )
+        refused = self.run_cli("stop", "missing")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("escalate_from must be R0-R3", refused.stderr)
+
+        self.write_json(
+            self.config / "clilane" / "reversibility.json",
+            {
+                "schema_version": 1,
+                "prompt_version": "1.0.0",
+                "policy": {"r2": "allow", "escalate_from": "R2"},
+                "tools": {},
+            },
+        )
+        paste = self.run_cli("send", "demo", "hello", "--no-enter")
+        self.assertEqual(paste.returncode, 1)
+        self.assertIn("reversibility R2", paste.stderr)
+
     def test_r2_ask_policy_requires_confirmation(self) -> None:
         self.write_json(
             self.config / "clilane" / "reversibility.json",
@@ -297,6 +371,61 @@ class GateAndScannerTests(unittest.TestCase):
         body = json.loads(classified.stdout)
         self.assertEqual(body["class"], "R4")
         self.assertIn("Force-delete", body["rationale"])
+
+        nan_args = self.run_cli("tools", "classify", "fs.read", "--args", '{"x": NaN}')
+        self.assertEqual(nan_args.returncode, 1)
+        self.assertIn("invalid --args JSON", nan_args.stderr)
+        self.assertNotIn("Traceback", nan_args.stderr)
+
+    def test_scan_write_accepts_confirm_after_the_verb(self) -> None:
+        written = self.run_cli("tools", "scan", "--write", "--confirm", "--json")
+        self.assertEqual(written.returncode, 0, written.stderr)
+
+    def test_tools_json_rejects_empty_and_duplicate_names(self) -> None:
+        self.write_json(
+            self.config / "clilane" / "tools.json",
+            {"schema_version": 1, "tools": [{"name": "  "}]},
+        )
+        empty = self.run_cli("tools", "scan", "--json")
+        self.assertEqual(empty.returncode, 1)
+        self.assertIn("non-empty name", empty.stderr)
+
+        self.write_json(
+            self.config / "clilane" / "tools.json",
+            {
+                "schema_version": 1,
+                "tools": [{"name": "pager"}, {"name": "pager"}],
+            },
+        )
+        duplicate = self.run_cli("tools", "scan", "--json")
+        self.assertEqual(duplicate.returncode, 1)
+        self.assertIn("duplicate tool name", duplicate.stderr)
+
+    def test_reversibility_config_rejects_symlink(self) -> None:
+        target = self.root / "outside.json"
+        target.write_text("{}", encoding="utf-8")
+        config_dir = self.config / "clilane"
+        config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        link = config_dir / "reversibility.json"
+        link.symlink_to(target)
+        refused = self.run_cli("list")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("must not be a symlink", refused.stderr)
+
+    def test_bare_hub_uses_the_same_r2_gate(self) -> None:
+        self.write_json(
+            self.config / "clilane" / "reversibility.json",
+            {
+                "schema_version": 1,
+                "prompt_version": "1.0.0",
+                "policy": {"r2": "ask", "escalate_from": "R3"},
+                "tools": {},
+            },
+        )
+        refused = self.run_cli()
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("reversibility R2", refused.stderr)
+        self.assertIn("tool: clilane.hub", refused.stderr)
 
 
 if __name__ == "__main__":

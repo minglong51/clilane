@@ -8501,6 +8501,15 @@ REVERSIBILITY_CLASS_NAMES = {
     "R4": "Irreversible",
 }
 REVERSIBILITY_R2_POLICIES = frozenset({"allow", "ask", "deny"})
+REVERSIBILITY_ESCALATE_FROM = frozenset({"R0", "R1", "R2", "R3"})
+REVERSIBILITY_KEY_SUBMIT = frozenset(
+    {"enter", "c-m", "c-j", "m-enter", "c-m-m", "m-c-m", "c-m-j", "m-c-j"}
+)
+REVERSIBILITY_KEY_INTERRUPT = frozenset({"c-c", "c-d", "c-\\", "c-z"})
+REVERSIBILITY_SELECT_UNSAFE = re.compile(
+    r"\binto\b|\bfor\s+(?:update|share|no\s+key\s+update|key\s+share)\b",
+    re.IGNORECASE,
+)
 REVERSIBILITY_AGENT_COMMANDS = frozenset(
     {
         "aider",
@@ -8701,11 +8710,23 @@ def _reversibility_is_simple_select(query: object) -> bool:
         return False
     if "/*" in query or "--" in query or "#" in query:
         return False
+    if REVERSIBILITY_SELECT_UNSAFE.search(query):
+        return False
     return REVERSIBILITY_SELECT_PATTERN.fullmatch(query) is not None
 
 
 def classify_generic_tool(tool: str, arguments: Mapping[str, object]) -> ReversibilityResult | None:
     if tool == "fs.read":
+        output_keys = ("filename", "output", "outfile", "dest", "destination")
+        if any(arguments.get(key) not in (None, "", False) for key in output_keys):
+            return reversibility_result(
+                tool,
+                arguments,
+                "R4",
+                "A read that also names an output file can overwrite stored state.",
+                rule="fs.read.output",
+                argument_sensitivity="filename, output, outfile, dest, or destination raises this call to R4.",
+            )
         return reversibility_result(
             tool,
             arguments,
@@ -8768,9 +8789,9 @@ def classify_generic_tool(tool: str, arguments: Mapping[str, object]) -> Reversi
                 tool,
                 arguments,
                 "R0",
-                "A single SELECT with no comments or extra statements is treated as read-only.",
+                "A single SELECT with no comments, INTO, FOR UPDATE/SHARE, or extra statements is treated as read-only.",
                 rule="db.query.select",
-                argument_sensitivity="Any non-SELECT, comment, or multi-statement query stays R4.",
+                argument_sensitivity="Any non-SELECT, comment, INTO, FOR UPDATE/SHARE, or multi-statement query stays R4.",
             )
         return reversibility_result(
             tool,
@@ -8778,7 +8799,7 @@ def classify_generic_tool(tool: str, arguments: Mapping[str, object]) -> Reversi
             "R4",
             "A missing, non-SELECT, or ambiguous query can destroy or disclose data.",
             rule="db.query.base",
-            argument_sensitivity="Only a single uncommented SELECT lowers this call to R0.",
+            argument_sensitivity="Only a single uncommented SELECT without INTO or FOR UPDATE/SHARE lowers this call to R0.",
         )
     return None
 
@@ -8848,14 +8869,23 @@ def classify_cli_tool(tool: str, arguments: Mapping[str, object]) -> Reversibili
             disclosure=True,
         )
     if action == "send":
-        if _reversibility_truthy(arguments.get("no_enter")):
+        message = arguments.get("message")
+        paste_only = _reversibility_truthy(arguments.get("no_enter")) and (
+            "message" not in arguments
+            or (
+                isinstance(message, str)
+                and "\n" not in message
+                and "\r" not in message
+            )
+        )
+        if paste_only:
             return reversibility_result(
                 "clilane.send",
                 arguments,
                 "R2",
                 "Pasting without Enter leaves the text in the pane composer; the operator can still edit or discard it.",
                 rule="cli.send.paste",
-                argument_sensitivity="Submitting with Enter raises send to R4.",
+                argument_sensitivity="Submitting with Enter, or pasting a message that contains a newline, raises send to R4.",
             )
         return reversibility_result(
             "clilane.send",
@@ -8863,7 +8893,7 @@ def classify_cli_tool(tool: str, arguments: Mapping[str, object]) -> Reversibili
             "R4",
             "Submitting input to a task can cause an agent to take irreversible external action.",
             rule="cli.send.submit",
-            argument_sensitivity="--no-enter lowers paste-only send to R2.",
+            argument_sensitivity="--no-enter lowers paste-only send to R2 only when the message has no newline.",
             disclosure=True,
         )
     if action == "key":
@@ -8879,24 +8909,24 @@ def classify_cli_tool(tool: str, arguments: Mapping[str, object]) -> Reversibili
         keys = arguments.get("keys")
         names = [str(item) for item in keys] if isinstance(keys, (list, tuple)) else []
         lowered = {name.lower() for name in names}
-        if "enter" in lowered:
+        if lowered & REVERSIBILITY_KEY_SUBMIT:
             return reversibility_result(
                 "clilane.key",
                 arguments,
                 "R4",
-                "Pressing Enter submits the current pane input and can trigger an external agent action.",
+                "Pressing Enter or an Enter-equivalent control key submits the current pane input and can trigger an external agent action.",
                 rule="cli.key.enter",
-                argument_sensitivity="Enter raises key to R4; C-c and C-d raise it to R3.",
+                argument_sensitivity="Enter, C-m, C-j, and Meta/Ctrl-Meta Enter variants raise key to R4; interrupt keys raise it to R3.",
                 disclosure=True,
             )
-        if lowered & {"c-c", "c-d"}:
+        if lowered & REVERSIBILITY_KEY_INTERRUPT:
             return reversibility_result(
                 "clilane.key",
                 arguments,
                 "R3",
-                "Interrupt or EOF keys change process availability and can discard unsaved pane state.",
+                "Interrupt, EOF, quit, or suspend keys change process availability and can discard unsaved pane state.",
                 rule="cli.key.interrupt",
-                argument_sensitivity="C-c or C-d raises key from R2 to R3.",
+                argument_sensitivity="C-c, C-d, C-\\, or C-z raises key from R2 to R3.",
             )
         return reversibility_result(
             "clilane.key",
@@ -8904,7 +8934,7 @@ def classify_cli_tool(tool: str, arguments: Mapping[str, object]) -> Reversibili
             "R2",
             "Navigation keys change pane state; the operator can usually reverse them with further input.",
             rule="cli.key.base",
-            argument_sensitivity="Enter raises this call to R4; C-c or C-d raises it to R3.",
+            argument_sensitivity="Enter-equivalent keys raise this call to R4; interrupt keys raise it to R3.",
         )
     if action == "stop":
         return reversibility_result(
@@ -9068,24 +9098,94 @@ def apply_model_classification(
     )
 
 
+def reversibility_config_root() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        root = Path(xdg).expanduser()
+        if not root.is_absolute():
+            raise CliLaneError("XDG_CONFIG_HOME must be absolute")
+    else:
+        root = Path.home() / ".config"
+        if not root.is_absolute():
+            raise CliLaneError("HOME must be absolute")
+    return root / PROGRAM
+
+
 def reversibility_config_path() -> Path:
-    return config_file_path(None, "reversibility.json")
+    return reversibility_config_root() / "reversibility.json"
 
 
 def extra_tools_config_path() -> Path:
-    return config_file_path(None, "tools.json")
+    return reversibility_config_root() / "tools.json"
+
+
+def secure_reversibility_bytes(path: Path, label: str, *, missing_ok: bool) -> bytes | None:
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if nofollow is None:
+        raise CliLaneError(f"this platform cannot safely open {label}")
+    flags = (
+        os.O_RDONLY
+        | nofollow
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        if error.errno in {errno.ELOOP, errno.EMLINK}:
+            raise CliLaneError(f"{label} must not be a symlink: {str(path)!r}") from None
+        if error.errno == errno.ENOENT:
+            if missing_ok:
+                return None
+            raise CliLaneError(f"{label} not found: {str(path)!r}") from None
+        raise CliLaneError(f"could not open {label}: {error}") from error
+    try:
+        details = os.fstat(descriptor)
+        if not stat.S_ISREG(details.st_mode):
+            raise CliLaneError(f"{label} must be a regular file: {str(path)!r}")
+        if details.st_uid != os.getuid():
+            raise CliLaneError(f"{label} must be owned by the current user: {str(path)!r}")
+        if details.st_mode & 0o022:
+            raise CliLaneError(
+                f"{label} must not be writable by group or others: {str(path)!r}"
+            )
+        if details.st_size > CONFIG_MAX_BYTES:
+            raise CliLaneError(f"{label} exceeds the 256 KiB limit: {str(path)!r}")
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            raw = handle.read(CONFIG_MAX_BYTES + 1)
+    finally:
+        os.close(descriptor)
+    if len(raw) > CONFIG_MAX_BYTES:
+        raise CliLaneError(f"{label} exceeds the 256 KiB limit: {str(path)!r}")
+    return raw
 
 
 def load_optional_json(path: Path) -> object | None:
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
+    raw = secure_reversibility_bytes(path, path.name, missing_ok=True)
+    if raw is None:
         return None
-    except OSError as error:
-        raise CliLaneError(f"could not read {path}: {error}") from error
-    if len(raw) > CONFIG_MAX_BYTES:
-        raise CliLaneError(f"{path} exceeds the 256 KiB limit")
     return strict_json(raw, path, path.name)
+
+
+def load_required_json(path: Path, label: str) -> object:
+    raw = secure_reversibility_bytes(path, label, missing_ok=False)
+    assert raw is not None
+    return strict_json(raw, path, label)
+
+
+def parse_reversibility_json_text(text: str, label: str) -> object:
+    try:
+        decoded = json.loads(
+            text,
+            object_pairs_hook=unique_json_object,
+            parse_constant=reject_json_constant,
+            parse_float=finite_json_float,
+            parse_int=bounded_json_int,
+        )
+        validate_json_strings(decoded)
+        return decoded
+    except (json.JSONDecodeError, RecursionError, UnicodeEncodeError, ValueError) as error:
+        raise CliLaneError(f"invalid {label} JSON: {error}") from error
 
 
 def load_reversibility_policy() -> ReversibilityPolicy:
@@ -9103,8 +9203,8 @@ def load_reversibility_policy() -> ReversibilityPolicy:
     escalate_from = policy_value.get("escalate_from", "R3")
     if r2 not in REVERSIBILITY_R2_POLICIES:
         raise CliLaneError("reversibility policy r2 must be allow, ask, or deny")
-    if escalate_from not in REVERSIBILITY_CLASSES:
-        raise CliLaneError("reversibility policy escalate_from must be R0-R4")
+    if escalate_from not in REVERSIBILITY_ESCALATE_FROM:
+        raise CliLaneError("reversibility policy escalate_from must be R0-R3")
     return ReversibilityPolicy(r2=str(r2), escalate_from=str(escalate_from))
 
 
@@ -9119,10 +9219,12 @@ def load_saved_reversibility_registry() -> dict[str, object]:
 
 def reversibility_decision(result: ReversibilityResult, policy: ReversibilityPolicy) -> str:
     rank = reversibility_rank(result.rclass)
-    if result.rclass == "R2":
-        return policy.r2
+    if result.rclass == "R2" and policy.r2 == "deny":
+        return "deny"
     if rank >= reversibility_rank(policy.escalate_from):
         return "ask"
+    if result.rclass == "R2":
+        return policy.r2
     return "allow"
 
 
@@ -9163,7 +9265,8 @@ def enforce_reversibility_gate(
     if sys.stdin.isatty() and sys.stderr.isatty():
         print(format_reversibility_gate(result, decision), file=sys.stderr)
         try:
-            answer = input("Type yes to proceed: ")
+            print("Type yes to proceed: ", end="", file=sys.stderr, flush=True)
+            answer = sys.stdin.readline()
         except EOFError:
             answer = ""
         if answer.strip().lower() == "yes":
@@ -9325,14 +9428,24 @@ def discovered_reversibility_tools() -> list[dict[str, object]]:
         entries = extra.get("tools")
         if not isinstance(entries, list):
             raise CliLaneError("tools.json tools must be an array")
+        seen_names: set[str] = set()
         for index, entry in enumerate(entries):
             if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
                 raise CliLaneError(f"tools.json entry {index + 1} needs a name")
-            name = entry["name"]
+            name = entry["name"].strip()
+            if not name:
+                raise CliLaneError(f"tools.json entry {index + 1} needs a non-empty name")
+            if name in seen_names:
+                raise CliLaneError(f"tools.json contains duplicate tool name: {name}")
+            seen_names.add(name)
             command = entry.get("command", [name])
-            classified = classify_call(f"tool:{name}", {"command": command, **{
+            extra_fields = {
                 key: value for key, value in entry.items() if key not in {"name", "command"}
-            }})
+            }
+            classified = classify_call(
+                f"tool:{name}",
+                {"command": command, **extra_fields},
+            )
             tools.append(
                 {
                     "id": f"tool:{name}",
@@ -9342,7 +9455,11 @@ def discovered_reversibility_tools() -> list[dict[str, object]]:
                     "class": classified.rclass,
                     "rationale": classified.rationale,
                     "fingerprint": reversibility_fingerprint(
-                        {"id": f"tool:{name}", "command": command}
+                        {
+                            "id": f"tool:{name}",
+                            "command": command,
+                            "fields": extra_fields,
+                        }
                     ),
                 }
             )
@@ -9472,19 +9589,16 @@ def execute_tools(arguments: argparse.Namespace) -> int:
             raise CliLaneError("tools classify requires a tool name")
         payload: dict[str, object] = {}
         if arguments.args:
-            try:
-                decoded = json.loads(arguments.args)
-            except json.JSONDecodeError as error:
-                raise CliLaneError(f"invalid --args JSON: {error}") from error
+            decoded = parse_reversibility_json_text(arguments.args, "--args")
             if not isinstance(decoded, dict):
                 raise CliLaneError("--args must be a JSON object")
             payload = decoded
         result = classify_call(arguments.tool, payload)
         if arguments.model_json:
-            try:
-                model_payload = json.loads(Path(arguments.model_json).read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as error:
-                raise CliLaneError(f"could not read model JSON: {error}") from error
+            model_payload = load_required_json(
+                Path(arguments.model_json).expanduser(),
+                "model JSON",
+            )
             if not isinstance(model_payload, dict):
                 raise CliLaneError("model JSON must be an object")
             result = apply_model_classification(result, model_payload)
@@ -9721,19 +9835,21 @@ Droid, Qwen Code, and Hermes commands on PATH.""",
         "tools",
         help="classify tools, print the reversibility prompt, or scan and tag tools",
     )
-    tools.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
     tools_verbs = tools.add_subparsers(dest="tools_verb", required=True)
     tools_prompt = tools_verbs.add_parser("prompt", help="print the versioned classifier prompt")
     tools_prompt.add_argument("--json", action="store_true", help="emit JSON")
+    tools_prompt.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
     tools_classify = tools_verbs.add_parser("classify", help="classify one tool call")
     tools_classify.add_argument("tool", help="tool name, such as clilane.send or fs.write")
     tools_classify.add_argument("--args", help="JSON object of call arguments")
     tools_classify.add_argument("--model-json", help="optional model classification JSON; may raise, never lower")
     tools_classify.add_argument("--json", action="store_true", help="emit JSON")
+    tools_classify.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
     tools_scan = tools_verbs.add_parser("scan", help="scan registered tools and propose registry updates")
     tools_scan.add_argument("--dry-run", action="store_true", help="report without writing; this is the default")
     tools_scan.add_argument("--write", action="store_true", help="write reversibility.json idempotently")
     tools_scan.add_argument("--json", action="store_true", help="emit JSON")
+    tools_scan.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
 
     orphans = commands.add_parser(
         "orphans",
@@ -9805,7 +9921,9 @@ def execute_run(parts: Sequence[str]) -> int:
 
 
 def execute(arguments: argparse.Namespace) -> int:
-    if arguments.action not in {None, "run"}:
+    if arguments.action is None:
+        enforce_reversibility_gate("clilane.hub", {}, confirm=False)
+    elif arguments.action != "run":
         tool, payload, confirm = cli_reversibility_arguments(arguments)
         enforce_reversibility_gate(tool, payload, confirm=confirm)
     if arguments.action in {None, "hub", "list", "ls", "ps", "history", "status", "read", "log", "rename"}:

@@ -11,6 +11,7 @@ tags; pull request numbers are in parentheses.
 
 ### Fixed
 
+- Reversibility classification now treats `C-m`/`C-j` as R4, `C-\`/`C-z` as R3, keeps `send --no-enter` at R4 when the message contains a newline, rejects `SELECT ... INTO` and `SELECT ... FOR UPDATE` as R0, and evaluates `escalate_from` monotonically without accepting `R4`.
 - Linux test flakes: the observer integration test no longer assumes that an external process is always refused as `task-process-not-owned`, which failed when the suite ran under a process owned by another user. It now asserts that the external process is refused, with `task-process-invalid`, `task-process-not-owned`, or `task-ancestry-limit`, since which of these applies depends on the host's process tree. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
 - An older tmux now fails with the found version plus install and `PATH` guidance, instead of only naming the 3.6 floor.
 
