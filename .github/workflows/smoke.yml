@@ -126,6 +126,11 @@ jobs:
       - name: Exercise provider probe contracts
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v tests.test_provider_probe
 
+      - name: Exercise confidence-tag evaluation harness
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v tests.test_confidence_eval
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/confidence_eval.py run --check --out "$RUNNER_TEMP/confidence-eval"
+
       - name: Exercise Codex protocol and qualification boundaries
         run: PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -v tests.test_codex_analysis tests.test_codex_observer tests.test_codex_qualification tests.test_codex_replay tests.test_codex_qualification_evidence
 

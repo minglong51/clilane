@@ -4,11 +4,11 @@ These programs live in the git checkout. They are **not** installed by
 `brew install minglong51/tap/clilane` or by copying `bin/clilane` onto `PATH`.
 A standard install is the single-file executable only.
 
-Most of the unit suite exists to keep this tooling honest. Of the 315 tests
+Most of the unit suite exists to keep this tooling honest. Of the 333 tests
 collected from `tests/test_*.py`, 243 cover provider evidence, probes,
-collectors, Codex protocol analysis, replay, and qualification. The remaining
-72 cover profiles, job reliability, tmux-version checks, and the release
-workflow.
+collectors, Codex protocol analysis, replay, and qualification. Eighteen cover
+the confidence-tag evaluation harness. The remaining 72 cover profiles, job
+reliability, tmux-version checks, and the release workflow.
 
 ## Provider qualification
 
@@ -29,6 +29,7 @@ and recovery events. They do not change `run`, `ps`, or `read`.
 | `codex_replay.py` | Replay recorded Codex protocol evidence. `--check` is the CI gate. |
 | `codex_qualification.py` | Drive synthetic Codex qualification scenarios. |
 | `codex_qualification_evidence.py` | Check `docs/designs/codex-qualification.json`. `--check` is the CI gate. |
+| `confidence_eval.py` | Run the arXiv:2611.31228 confidence-tag evaluation. `--check` is the offline mock gate. |
 
 Typical offline checks from the repository root:
 
@@ -41,6 +42,19 @@ python3 -B scripts/codex_qualification_evidence.py --check
 Live collectors need the matching provider CLI installed and write captures
 outside the tree. Do not commit raw transcripts, home-directory paths, or
 account tokens.
+
+## Confidence-tag evaluation
+
+`confidence_eval.py` measures the arXiv:2611.31228 pattern: verbalized
+confidence stays saturated at the first error, while an injected
+low-confidence tag can still steer later repair. Mock mode is offline and
+is the CI gate. Live mode calls Claude, Gemini, and Opus through their CLIs,
+optionally as clilane lanes. See [docs/confidence-eval.md](../docs/confidence-eval.md).
+
+```bash
+python3 scripts/confidence_eval.py run --check --out /tmp/confidence-eval
+python3 -m unittest -v tests.test_confidence_eval
+```
 
 ## Crash-recovery measurement
 

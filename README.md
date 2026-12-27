@@ -211,7 +211,9 @@ clilane --version
 This copies only the single-file executable. Persist the PATH change in your
 shell configuration if `~/.local/bin` is not already available in new shells.
 Provider-qualification tools under `scripts/` stay in the checkout; see
-[scripts/README.md](scripts/README.md).
+[scripts/README.md](scripts/README.md). The confidence-tag evaluation
+harness is also checkout-only; see
+[docs/confidence-eval.md](docs/confidence-eval.md).
 
 ## Start and manage a task
 

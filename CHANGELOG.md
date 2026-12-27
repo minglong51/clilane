@@ -5,6 +5,10 @@ tags; pull request numbers are in parentheses.
 
 ## [Unreleased]
 
+### Added
+
+- Checkout-only confidence-tag evaluation harness for arXiv:2611.31228. `scripts/confidence_eval.py` measures baseline solve rate, first-error confidence saturation and AUROC, low-versus-high repair lift, and over-doubt regression on curated coding and reasoning tasks. Mock mode runs offline; live mode can call Claude, Gemini, and Opus, optionally through `clilane run`. Reports are timestamped JSON and Markdown, with baseline diffs for weekly regression checks.
+
 ### Fixed
 
 - Linux test flakes: the observer integration test no longer assumes that an external process is always refused as `task-process-not-owned`, which failed when the suite ran under a process owned by another user. It now asserts that the external process is refused, with `task-process-invalid`, `task-process-not-owned`, or `task-ancestry-limit`, since which of these applies depends on the host's process tree. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
