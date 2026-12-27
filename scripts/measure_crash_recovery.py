@@ -204,6 +204,7 @@ def trial(
         TMUX_TMPDIR=str(tmux_root),
         XDG_CONFIG_HOME=str(root / "config"),
         TERM="xterm-256color",
+        CLILANE_CONFIRM="yes",
     )
     result = {
         "orphans": "fail",

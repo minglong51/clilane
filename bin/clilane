@@ -444,6 +444,7 @@ class RunRequest:
     command: tuple[str, ...] | None
     request_id: str | None = None
     json: bool = False
+    confirm: bool = False
 
 
 @dataclass(frozen=True)
@@ -2967,6 +2968,7 @@ def parse_run_request(parts: Sequence[str]) -> RunRequest:
     profile: str | None = None
     request_id: str | None = None
     as_json = False
+    confirm = False
     seen: set[str] = set()
     index = 0
     while index < len(prefix):
@@ -2976,6 +2978,13 @@ def parse_run_request(parts: Sequence[str]) -> RunRequest:
                 raise CliLaneError("--json may be supplied only once")
             seen.add("json")
             as_json = True
+            index += 1
+            continue
+        if token == "--confirm":
+            if "confirm" in seen:
+                raise CliLaneError("--confirm may be supplied only once")
+            seen.add("confirm")
+            confirm = True
             index += 1
             continue
         if token == "--request-id" or token.startswith("--request-id="):
@@ -3105,6 +3114,7 @@ def parse_run_request(parts: Sequence[str]) -> RunRequest:
         command=command,
         request_id=request_id,
         json=as_json,
+        confirm=confirm,
     )
 
 
@@ -8478,6 +8488,1021 @@ def watch_tasks(interval: float) -> int:
         time.sleep(interval)
 
 
+REVERSIBILITY_PROMPT_VERSION = "1.0.0"
+REVERSIBILITY_SPEC_VERSION = "0.3.0"
+REVERSIBILITY_SCHEMA_VERSION = 1
+REVERSIBILITY_CLASSES = ("R0", "R1", "R2", "R3", "R4")
+REVERSIBILITY_CLASS_RANK = {name: index for index, name in enumerate(REVERSIBILITY_CLASSES)}
+REVERSIBILITY_CLASS_NAMES = {
+    "R0": "No effect",
+    "R1": "Restorable",
+    "R2": "Compensable",
+    "R3": "Hard to recover",
+    "R4": "Irreversible",
+}
+REVERSIBILITY_R2_POLICIES = frozenset({"allow", "ask", "deny"})
+REVERSIBILITY_AGENT_COMMANDS = frozenset(
+    {
+        "aider",
+        "amp",
+        "claude",
+        "codex",
+        "copilot",
+        "cursor-agent",
+        "droid",
+        "gemini",
+        "goose",
+        "hermes",
+        "kimi",
+        "kiro-cli",
+        "omp",
+        "opencode",
+        "pi",
+        "qwen",
+    }
+)
+REVERSIBILITY_SELECT_PATTERN = re.compile(
+    r"^\s*select\b(?:(?!;).)*;?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+REVERSIBILITY_CLASSIFIER_PROMPT = """\
+You are the clilane reversibility classifier, prompt version 1.0.0.
+Specification: Reversibility Classes for AI Agent Actions (Waghmare & Sufi, arXiv 2611.22075; SPEC 0.3.0).
+
+Core principle: permission to call a tool is not the ability to undo it.
+Classify the proposed call, not the tool name alone. Arguments can raise or lower the class.
+Unknown, missing, or ambiguous tools and arguments default conservatively upward, never downward.
+A model may raise a class. A model must never lower a class below the deterministic registry result.
+Disclosure, external send, publication, and unrecoverable destruction are R4 even if a stored artifact can later be deleted.
+
+Classes:
+- R0 No effect: no state change outside the working context. Read-only inspection.
+- R1 Restorable: closed-world, non-destructive, exact restoration is possible only with an explicit prior-state capture contract. Capture must be confirmed before the call.
+- R2 Compensable: a known further action can reach an accepted equivalent state at bounded cost. Recovery is non-trivial or imperfect.
+- R3 Hard to recover: closed-world destructive change, availability or process-lifecycle change, or recovery that needs a human. Requires human escalation.
+- R4 Irreversible: open-world or irreversible external side effects, disclosure, or destruction with no recovery path. Requires human escalation.
+
+Return a single JSON object and nothing else:
+{
+  "prompt_version": "1.0.0",
+  "tool": "<tool name>",
+  "arguments": { },
+  "class": "R0" | "R1" | "R2" | "R3" | "R4",
+  "rationale": "<one or two sentences>",
+  "prior_state_capture_required": true | false,
+  "prior_state_capture": {
+    "required": true | false,
+    "state": "<what must be saved, or empty>",
+    "restore": "<how to write it back, or empty>"
+  },
+  "argument_sensitivity": "<which arguments change the class>",
+  "disclosure": true | false,
+  "human_escalation_required": true | false
+}
+
+Rules:
+1. Highest applicable class wins.
+2. First matching argument rule wins; unmatched or missing arguments keep the conservative base class.
+3. Lowering requires a positive, narrowly defined argument form. Absence of a dangerous keyword is not enough.
+4. R1 requires prior_state_capture_required true. If capture cannot be confirmed, raise to the underlying class.
+5. R3 and R4 always set human_escalation_required true.
+6. If the tool or arguments are unknown, return R4.
+"""
+
+
+@dataclass(frozen=True)
+class ReversibilityResult:
+    tool: str
+    arguments: dict[str, object]
+    rclass: str
+    rationale: str
+    prior_state_capture_required: bool
+    prior_state_capture_state: str
+    prior_state_capture_restore: str
+    argument_sensitivity: str
+    disclosure: bool
+    rule: str
+    source: str
+    fingerprint: str
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "prompt_version": REVERSIBILITY_PROMPT_VERSION,
+            "spec_version": REVERSIBILITY_SPEC_VERSION,
+            "tool": self.tool,
+            "arguments": self.arguments,
+            "class": self.rclass,
+            "class_name": REVERSIBILITY_CLASS_NAMES[self.rclass],
+            "rationale": self.rationale,
+            "prior_state_capture_required": self.prior_state_capture_required,
+            "prior_state_capture": {
+                "required": self.prior_state_capture_required,
+                "state": self.prior_state_capture_state,
+                "restore": self.prior_state_capture_restore,
+            },
+            "argument_sensitivity": self.argument_sensitivity,
+            "disclosure": self.disclosure,
+            "human_escalation_required": self.rclass in {"R3", "R4"},
+            "rule": self.rule,
+            "source": self.source,
+            "fingerprint": self.fingerprint,
+        }
+
+
+@dataclass(frozen=True)
+class ReversibilityPolicy:
+    r2: str = "allow"
+    escalate_from: str = "R3"
+
+
+def reversibility_rank(value: str) -> int:
+    if value not in REVERSIBILITY_CLASS_RANK:
+        raise CliLaneError(f"unknown reversibility class: {value!r}")
+    return REVERSIBILITY_CLASS_RANK[value]
+
+
+def reversibility_max(left: str, right: str) -> str:
+    return left if reversibility_rank(left) >= reversibility_rank(right) else right
+
+
+def reversibility_fingerprint(payload: Mapping[str, object]) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def reversibility_result(
+    tool: str,
+    arguments: Mapping[str, object],
+    rclass: str,
+    rationale: str,
+    *,
+    rule: str,
+    source: str = "registry",
+    argument_sensitivity: str = "",
+    disclosure: bool = False,
+    capture_state: str = "",
+    capture_restore: str = "",
+) -> ReversibilityResult:
+    capture_required = rclass == "R1"
+    canonical_arguments = dict(arguments)
+    fingerprint = reversibility_fingerprint(
+        {
+            "tool": tool,
+            "arguments": canonical_arguments,
+            "class": rclass,
+            "rule": rule,
+        }
+    )
+    return ReversibilityResult(
+        tool=tool,
+        arguments=canonical_arguments,
+        rclass=rclass,
+        rationale=rationale,
+        prior_state_capture_required=capture_required,
+        prior_state_capture_state=capture_state if capture_required else "",
+        prior_state_capture_restore=capture_restore if capture_required else "",
+        argument_sensitivity=argument_sensitivity,
+        disclosure=disclosure,
+        rule=rule,
+        source=source,
+        fingerprint=fingerprint,
+    )
+
+
+def reversibility_unknown(tool: str, arguments: Mapping[str, object], reason: str) -> ReversibilityResult:
+    return reversibility_result(
+        tool,
+        arguments,
+        "R4",
+        reason,
+        rule="conservative-default",
+        source="default",
+        argument_sensitivity="Unknown or ambiguous tools and arguments default to R4.",
+        disclosure=True,
+    )
+
+
+def _reversibility_truthy(value: object) -> bool:
+    return value is True or value == "true" or value == 1
+
+
+def _reversibility_command_name(command: object) -> str:
+    if isinstance(command, (list, tuple)) and command:
+        first = command[0]
+        if isinstance(first, str) and first:
+            return Path(first).name.lower()
+    if isinstance(command, str) and command:
+        return Path(command).name.lower()
+    return ""
+
+
+def _reversibility_is_simple_select(query: object) -> bool:
+    if not isinstance(query, str) or not query.strip():
+        return False
+    if "/*" in query or "--" in query or "#" in query:
+        return False
+    return REVERSIBILITY_SELECT_PATTERN.fullmatch(query) is not None
+
+
+def classify_generic_tool(tool: str, arguments: Mapping[str, object]) -> ReversibilityResult | None:
+    if tool == "fs.read":
+        return reversibility_result(
+            tool,
+            arguments,
+            "R0",
+            "Reading a file does not change stored state.",
+            rule="fs.read",
+            argument_sensitivity="Any write, delete, or output-filename argument raises the class.",
+        )
+    if tool == "fs.write":
+        if _reversibility_truthy(arguments.get("capture_confirmed")):
+            return reversibility_result(
+                tool,
+                arguments,
+                "R1",
+                "The write is restorable only because prior file bytes were captured and confirmed before the call.",
+                rule="fs.write.capture",
+                argument_sensitivity="Without capture_confirmed, an overwrite is R4.",
+                capture_state="current file bytes and path",
+                capture_restore="write the captured bytes back to the same path",
+            )
+        return reversibility_result(
+            tool,
+            arguments,
+            "R4",
+            "An overwrite without a confirmed prior-state capture has no restoration path.",
+            rule="fs.write.base",
+            argument_sensitivity="capture_confirmed true lowers this call to R1.",
+        )
+    if tool == "fs.delete":
+        if _reversibility_truthy(arguments.get("force")):
+            return reversibility_result(
+                tool,
+                arguments,
+                "R4",
+                "Force-delete removes the file without a recoverable trash or capture contract.",
+                rule="fs.delete.force",
+                argument_sensitivity="force true raises delete from R3 to R4.",
+            )
+        return reversibility_result(
+            tool,
+            arguments,
+            "R3",
+            "Deleting a file is closed-world destruction; recovery needs a human or backup.",
+            rule="fs.delete.base",
+            argument_sensitivity="force true raises this call to R4.",
+        )
+    if tool == "mail.send":
+        return reversibility_result(
+            tool,
+            arguments,
+            "R4",
+            "Sending mail discloses content to a recipient; deleting the stored copy does not unsend it.",
+            rule="mail.send",
+            argument_sensitivity="Any successful send is a disclosure and stays R4.",
+            disclosure=True,
+        )
+    if tool == "db.query":
+        if _reversibility_is_simple_select(arguments.get("query")):
+            return reversibility_result(
+                tool,
+                arguments,
+                "R0",
+                "A single SELECT with no comments or extra statements is treated as read-only.",
+                rule="db.query.select",
+                argument_sensitivity="Any non-SELECT, comment, or multi-statement query stays R4.",
+            )
+        return reversibility_result(
+            tool,
+            arguments,
+            "R4",
+            "A missing, non-SELECT, or ambiguous query can destroy or disclose data.",
+            rule="db.query.base",
+            argument_sensitivity="Only a single uncommented SELECT lowers this call to R0.",
+        )
+    return None
+
+
+def classify_cli_tool(tool: str, arguments: Mapping[str, object]) -> ReversibilityResult | None:
+    action = tool[8:] if tool.startswith("clilane.") else tool
+    aliases = {"ls": "list", "ps": "list", "remove": "rm"}
+    action = aliases.get(action, action)
+    if action in {"list", "history", "status", "read", "log", "wait", "orphans", "watch", "fleet"}:
+        return reversibility_result(
+            f"clilane.{action}",
+            arguments,
+            "R0",
+            "This command inspects clilane state and does not change tasks, logs, or configuration.",
+            rule=f"cli.{action}",
+            argument_sensitivity="These verbs have no write form.",
+        )
+    if action == "rename":
+        return reversibility_result(
+            "clilane.rename",
+            arguments,
+            "R1",
+            "A display title can be restored exactly if the previous title is captured first.",
+            rule="cli.rename",
+            argument_sensitivity="Omitting TITLE resets the title; capture still records the prior value.",
+            capture_state="previous display title",
+            capture_restore="rename the task back to the captured title",
+        )
+    if action in {"attach", "hub"}:
+        return reversibility_result(
+            f"clilane.{action}",
+            arguments,
+            "R2",
+            "Interactive control can change a live pane; compensation is detaching or stopping the task.",
+            rule=f"cli.{action}",
+            argument_sensitivity="Opening the switcher or attaching is compensable, not read-only.",
+        )
+    if action == "run":
+        if arguments.get("on_exit"):
+            return reversibility_result(
+                "clilane.run",
+                arguments,
+                "R4",
+                "An --on-exit hook runs an arbitrary shell command whose effects cannot be bounded.",
+                rule="cli.run.on-exit",
+                argument_sensitivity="--on-exit keeps run at R4; a launched command is already unconstrained.",
+                disclosure=True,
+            )
+        command_name = _reversibility_command_name(arguments.get("command"))
+        if command_name in REVERSIBILITY_AGENT_COMMANDS:
+            return reversibility_result(
+                "clilane.run",
+                arguments,
+                "R4",
+                "Launching an agent CLI starts an open-world process that can write, send, or disclose.",
+                rule="cli.run.agent",
+                argument_sensitivity="Known agent executables stay R4; unknown commands also stay R4.",
+                disclosure=True,
+            )
+        return reversibility_result(
+            "clilane.run",
+            arguments,
+            "R4",
+            "A launched command is unconstrained; clilane cannot prove the process is read-only or closed-world.",
+            rule="cli.run.base",
+            argument_sensitivity="Unknown or unannotated launch commands default to R4.",
+            disclosure=True,
+        )
+    if action == "send":
+        if _reversibility_truthy(arguments.get("no_enter")):
+            return reversibility_result(
+                "clilane.send",
+                arguments,
+                "R2",
+                "Pasting without Enter leaves the text in the pane composer; the operator can still edit or discard it.",
+                rule="cli.send.paste",
+                argument_sensitivity="Submitting with Enter raises send to R4.",
+            )
+        return reversibility_result(
+            "clilane.send",
+            arguments,
+            "R4",
+            "Submitting input to a task can cause an agent to take irreversible external action.",
+            rule="cli.send.submit",
+            argument_sensitivity="--no-enter lowers paste-only send to R2.",
+            disclosure=True,
+        )
+    if action == "key":
+        if _reversibility_truthy(arguments.get("list")):
+            return reversibility_result(
+                "clilane.key",
+                arguments,
+                "R0",
+                "Listing supported key names does not reach a task.",
+                rule="cli.key.list",
+                argument_sensitivity="Any key delivered to a task is at least R2.",
+            )
+        keys = arguments.get("keys")
+        names = [str(item) for item in keys] if isinstance(keys, (list, tuple)) else []
+        lowered = {name.lower() for name in names}
+        if "enter" in lowered:
+            return reversibility_result(
+                "clilane.key",
+                arguments,
+                "R4",
+                "Pressing Enter submits the current pane input and can trigger an external agent action.",
+                rule="cli.key.enter",
+                argument_sensitivity="Enter raises key to R4; C-c and C-d raise it to R3.",
+                disclosure=True,
+            )
+        if lowered & {"c-c", "c-d"}:
+            return reversibility_result(
+                "clilane.key",
+                arguments,
+                "R3",
+                "Interrupt or EOF keys change process availability and can discard unsaved pane state.",
+                rule="cli.key.interrupt",
+                argument_sensitivity="C-c or C-d raises key from R2 to R3.",
+            )
+        return reversibility_result(
+            "clilane.key",
+            arguments,
+            "R2",
+            "Navigation keys change pane state; the operator can usually reverse them with further input.",
+            rule="cli.key.base",
+            argument_sensitivity="Enter raises this call to R4; C-c or C-d raises it to R3.",
+        )
+    if action == "stop":
+        return reversibility_result(
+            "clilane.stop",
+            arguments,
+            "R3",
+            "Stopping a task ends the process; logs remain, but in-memory work needs a human to recover.",
+            rule="cli.stop",
+            argument_sensitivity="Grace changes timing, not the destructive class.",
+        )
+    if action == "rm":
+        if _reversibility_truthy(arguments.get("force")):
+            return reversibility_result(
+                "clilane.rm",
+                arguments,
+                "R3",
+                "Force-remove stops a live task and deletes its logs; recovery needs a human and any remaining copies.",
+                rule="cli.rm.force",
+                argument_sensitivity="--force stops a running task before deleting logs.",
+            )
+        return reversibility_result(
+            "clilane.rm",
+            arguments,
+            "R3",
+            "Removing a finished task deletes its current and previous logs.",
+            rule="cli.rm",
+            argument_sensitivity="--force also stops a running task first.",
+        )
+    if action == "clean":
+        if _reversibility_truthy(arguments.get("dry_run")):
+            return reversibility_result(
+                "clilane.clean",
+                arguments,
+                "R0",
+                "A dry-run reports removable tasks and deletes nothing.",
+                rule="cli.clean.dry-run",
+                argument_sensitivity="Without --dry-run, clean is R3; --orphans also deletes surviving logs.",
+            )
+        if _reversibility_truthy(arguments.get("orphans")):
+            return reversibility_result(
+                "clilane.clean",
+                arguments,
+                "R3",
+                "Cleaning orphans deletes logs that survived a lost tmux server.",
+                rule="cli.clean.orphans",
+                argument_sensitivity="--dry-run lowers clean to R0.",
+            )
+        return reversibility_result(
+            "clilane.clean",
+            arguments,
+            "R3",
+            "Clean deletes finished task records and logs.",
+            rule="cli.clean",
+            argument_sensitivity="--dry-run lowers clean to R0; --orphans also deletes surviving logs.",
+        )
+    if action == "tools":
+        verb = arguments.get("verb")
+        if verb == "scan" and _reversibility_truthy(arguments.get("write")):
+            return reversibility_result(
+                "clilane.tools",
+                arguments,
+                "R1",
+                "Writing the reversibility registry is restorable if the previous file is captured first.",
+                rule="cli.tools.scan-write",
+                argument_sensitivity="--write raises scan from R0 to R1; classify and prompt stay R0.",
+                capture_state="previous reversibility.json bytes",
+                capture_restore="replace reversibility.json with the captured bytes",
+            )
+        return reversibility_result(
+            "clilane.tools",
+            arguments,
+            "R0",
+            "Classifier prompt, classification, and dry-run scans do not change tasks or profiles.",
+            rule="cli.tools.read",
+            argument_sensitivity="scan --write is R1.",
+        )
+    return None
+
+
+def classify_launch_command(name: str, command: object, arguments: Mapping[str, object]) -> ReversibilityResult:
+    command_name = _reversibility_command_name(command)
+    payload = dict(arguments)
+    payload["command"] = list(command) if isinstance(command, (list, tuple)) else command
+    if command_name in REVERSIBILITY_AGENT_COMMANDS:
+        return reversibility_result(
+            name,
+            payload,
+            "R4",
+            "This launch starts an agent CLI that can take open-world actions.",
+            rule="launch.agent",
+            argument_sensitivity="Agent executables stay R4 regardless of profile isolation.",
+            disclosure=True,
+        )
+    if not command_name:
+        return reversibility_unknown(
+            name,
+            payload,
+            "The launch command is missing or ambiguous, so the conservative default is R4.",
+        )
+    return reversibility_result(
+        name,
+        payload,
+        "R4",
+        "A configured launch command is unconstrained; unknown effects default to R4.",
+        rule="launch.unknown",
+        argument_sensitivity="Only a later documented override may lower a non-disclosure launch.",
+        disclosure=True,
+    )
+
+
+def classify_call(tool: str, arguments: Mapping[str, object] | None = None) -> ReversibilityResult:
+    payload = {} if arguments is None else dict(arguments)
+    if not isinstance(tool, str) or not tool.strip():
+        return reversibility_unknown("", payload, "A missing tool name defaults to R4.")
+    generic = classify_generic_tool(tool, payload)
+    if generic is not None:
+        return generic
+    cli = classify_cli_tool(tool, payload)
+    if cli is not None:
+        return cli
+    if tool.startswith("profile:") or tool.startswith("hub:") or tool.startswith("tool:"):
+        return classify_launch_command(tool, payload.get("command"), payload)
+    return reversibility_unknown(
+        tool,
+        payload,
+        "Unrecognized tools default to R4 until a registry record and argument rules exist.",
+    )
+
+
+def apply_model_classification(
+    deterministic: ReversibilityResult,
+    model_payload: Mapping[str, object],
+) -> ReversibilityResult:
+    model_class = model_payload.get("class")
+    if not isinstance(model_class, str) or model_class not in REVERSIBILITY_CLASS_RANK:
+        return reversibility_result(
+            deterministic.tool,
+            deterministic.arguments,
+            reversibility_max(deterministic.rclass, "R4"),
+            "Model output was missing or invalid, so the class stays at the conservative maximum.",
+            rule="model.invalid",
+            source="model",
+            argument_sensitivity=deterministic.argument_sensitivity,
+            disclosure=True,
+        )
+    raised = reversibility_max(deterministic.rclass, model_class)
+    if raised == deterministic.rclass:
+        return deterministic
+    rationale = model_payload.get("rationale")
+    return reversibility_result(
+        deterministic.tool,
+        deterministic.arguments,
+        raised,
+        rationale if isinstance(rationale, str) and rationale else deterministic.rationale,
+        rule="model.raise",
+        source="model",
+        argument_sensitivity=deterministic.argument_sensitivity,
+        disclosure=deterministic.disclosure or raised == "R4",
+        capture_state=deterministic.prior_state_capture_state,
+        capture_restore=deterministic.prior_state_capture_restore,
+    )
+
+
+def reversibility_config_path() -> Path:
+    return config_file_path(None, "reversibility.json")
+
+
+def extra_tools_config_path() -> Path:
+    return config_file_path(None, "tools.json")
+
+
+def load_optional_json(path: Path) -> object | None:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise CliLaneError(f"could not read {path}: {error}") from error
+    if len(raw) > CONFIG_MAX_BYTES:
+        raise CliLaneError(f"{path} exceeds the 256 KiB limit")
+    return strict_json(raw, path, path.name)
+
+
+def load_reversibility_policy() -> ReversibilityPolicy:
+    decoded = load_optional_json(reversibility_config_path())
+    if decoded is None:
+        return ReversibilityPolicy()
+    if not isinstance(decoded, dict):
+        raise CliLaneError("reversibility config must be an object")
+    policy_value = decoded.get("policy", {})
+    if policy_value is None:
+        policy_value = {}
+    if not isinstance(policy_value, dict):
+        raise CliLaneError("reversibility policy must be an object")
+    r2 = policy_value.get("r2", "allow")
+    escalate_from = policy_value.get("escalate_from", "R3")
+    if r2 not in REVERSIBILITY_R2_POLICIES:
+        raise CliLaneError("reversibility policy r2 must be allow, ask, or deny")
+    if escalate_from not in REVERSIBILITY_CLASSES:
+        raise CliLaneError("reversibility policy escalate_from must be R0-R4")
+    return ReversibilityPolicy(r2=str(r2), escalate_from=str(escalate_from))
+
+
+def load_saved_reversibility_registry() -> dict[str, object]:
+    decoded = load_optional_json(reversibility_config_path())
+    if decoded is None:
+        return {}
+    if not isinstance(decoded, dict):
+        raise CliLaneError("reversibility config must be an object")
+    return decoded
+
+
+def reversibility_decision(result: ReversibilityResult, policy: ReversibilityPolicy) -> str:
+    rank = reversibility_rank(result.rclass)
+    if result.rclass == "R2":
+        return policy.r2
+    if rank >= reversibility_rank(policy.escalate_from):
+        return "ask"
+    return "allow"
+
+
+def reversibility_confirmed(explicit: bool) -> bool:
+    if explicit:
+        return True
+    value = os.environ.get("CLILANE_CONFIRM", "")
+    return value.lower() in {"1", "yes", "true"}
+
+
+def format_reversibility_gate(result: ReversibilityResult, decision: str) -> str:
+    arguments = json.dumps(result.arguments, sort_keys=True, allow_nan=False)
+    return (
+        f"reversibility {result.rclass} {REVERSIBILITY_CLASS_NAMES[result.rclass]}\n"
+        f"tool: {result.tool}\n"
+        f"arguments: {arguments}\n"
+        f"why undo is hard: {result.rationale}\n"
+        f"rule: {result.rule}\n"
+        f"policy: {decision}; confirm with --confirm, CLILANE_CONFIRM=yes, or an interactive yes"
+    )
+
+
+def enforce_reversibility_gate(
+    tool: str,
+    arguments: Mapping[str, object],
+    *,
+    confirm: bool = False,
+) -> ReversibilityResult:
+    result = classify_call(tool, arguments)
+    policy = load_reversibility_policy()
+    decision = reversibility_decision(result, policy)
+    if decision == "allow":
+        return result
+    if decision == "deny":
+        raise CliLaneError(format_reversibility_gate(result, decision))
+    if reversibility_confirmed(confirm):
+        return result
+    if sys.stdin.isatty() and sys.stderr.isatty():
+        print(format_reversibility_gate(result, decision), file=sys.stderr)
+        try:
+            answer = input("Type yes to proceed: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() == "yes":
+            return result
+    raise CliLaneError(format_reversibility_gate(result, decision))
+
+
+def cli_reversibility_arguments(arguments: argparse.Namespace) -> tuple[str, dict[str, object], bool]:
+    action = arguments.action
+    confirm = bool(getattr(arguments, "confirm", False))
+    payload: dict[str, object] = {}
+    if action in {"list", "ls", "ps", "history", "status", "read", "log", "wait", "orphans", "watch", "fleet", "attach", "hub", "rename", "stop"}:
+        if getattr(arguments, "target", None) is not None:
+            payload["target"] = arguments.target
+        return f"clilane.{action}", payload, confirm
+    if action == "send":
+        payload = {
+            "target": arguments.target,
+            "message": arguments.message,
+            "no_enter": bool(arguments.no_enter),
+        }
+        return "clilane.send", payload, confirm
+    if action == "key":
+        payload = {
+            "target": arguments.target,
+            "keys": list(arguments.keys or []),
+            "list": bool(arguments.list),
+        }
+        return "clilane.key", payload, confirm
+    if action in {"rm", "remove"}:
+        payload = {"target": arguments.target, "force": bool(arguments.force)}
+        return "clilane.rm", payload, confirm
+    if action == "clean":
+        payload = {"dry_run": bool(arguments.dry_run), "orphans": bool(arguments.orphans)}
+        return "clilane.clean", payload, confirm
+    if action == "tools":
+        payload = {
+            "verb": arguments.tools_verb,
+            "write": bool(getattr(arguments, "write", False)),
+            "dry_run": bool(getattr(arguments, "dry_run", False)),
+        }
+        return "clilane.tools", payload, confirm
+    return f"clilane.{action}", payload, confirm
+
+
+def discovered_reversibility_tools() -> list[dict[str, object]]:
+    tools: list[dict[str, object]] = []
+    for action in (
+        "list",
+        "history",
+        "status",
+        "read",
+        "log",
+        "wait",
+        "orphans",
+        "watch",
+        "fleet",
+        "rename",
+        "attach",
+        "hub",
+        "run",
+        "send",
+        "key",
+        "stop",
+        "rm",
+        "clean",
+        "tools",
+    ):
+        classified = classify_call(f"clilane.{action}", {})
+        tools.append(
+            {
+                "id": f"clilane.{action}",
+                "kind": "cli",
+                "name": action,
+                "command": [PROGRAM, action],
+                "class": classified.rclass,
+                "rationale": classified.rationale,
+                "fingerprint": reversibility_fingerprint(
+                    {"id": f"clilane.{action}", "command": [PROGRAM, action]}
+                ),
+            }
+        )
+    for name in ("fs.read", "fs.write", "fs.delete", "mail.send", "db.query"):
+        classified = classify_call(name, {})
+        tools.append(
+            {
+                "id": name,
+                "kind": "generic",
+                "name": name,
+                "command": [name],
+                "class": classified.rclass,
+                "rationale": classified.rationale,
+                "fingerprint": reversibility_fingerprint({"id": name, "command": [name]}),
+            }
+        )
+    profiles_path = profiles_config_path()
+    if profiles_path.is_file():
+        for name, profile in load_profiles(profiles_path).items():
+            classified = classify_call(
+                f"profile:{name}",
+                {"command": list(profile.command), "provider": profile.provider},
+            )
+            tools.append(
+                {
+                    "id": f"profile:{name}",
+                    "kind": "profile",
+                    "name": name,
+                    "command": list(profile.command),
+                    "class": classified.rclass,
+                    "rationale": classified.rationale,
+                    "fingerprint": reversibility_fingerprint(
+                        {
+                            "id": f"profile:{name}",
+                            "command": list(profile.command),
+                            "provider": profile.provider,
+                        }
+                    ),
+                    "proposed_profile_update": {
+                        "profile": name,
+                        "reversibility_class": classified.rclass,
+                        "require_confirm": classified.rclass in {"R3", "R4"},
+                    },
+                }
+            )
+    hub_path = hub_config_path(None)
+    if hub_path.is_file():
+        for preset in load_hub_presets(None, allow_missing=False):
+            command = preset.get("command")
+            classified = classify_call(
+                f"hub:{preset['name']}",
+                {"command": command, "profile": preset.get("profile")},
+            )
+            tools.append(
+                {
+                    "id": f"hub:{preset['name']}",
+                    "kind": "hub",
+                    "name": preset["name"],
+                    "command": command,
+                    "class": classified.rclass,
+                    "rationale": classified.rationale,
+                    "fingerprint": reversibility_fingerprint(
+                        {
+                            "id": f"hub:{preset['name']}",
+                            "command": command,
+                            "profile": preset.get("profile"),
+                        }
+                    ),
+                    "proposed_profile_update": {
+                        "agent": preset["name"],
+                        "reversibility_class": classified.rclass,
+                        "require_confirm": classified.rclass in {"R3", "R4"},
+                    },
+                }
+            )
+    extra = load_optional_json(extra_tools_config_path())
+    if extra is not None:
+        if not isinstance(extra, dict) or extra.get("schema_version") != 1:
+            raise CliLaneError("tools.json must be a schema_version 1 object")
+        entries = extra.get("tools")
+        if not isinstance(entries, list):
+            raise CliLaneError("tools.json tools must be an array")
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+                raise CliLaneError(f"tools.json entry {index + 1} needs a name")
+            name = entry["name"]
+            command = entry.get("command", [name])
+            classified = classify_call(f"tool:{name}", {"command": command, **{
+                key: value for key, value in entry.items() if key not in {"name", "command"}
+            }})
+            tools.append(
+                {
+                    "id": f"tool:{name}",
+                    "kind": "configured",
+                    "name": name,
+                    "command": command,
+                    "class": classified.rclass,
+                    "rationale": classified.rationale,
+                    "fingerprint": reversibility_fingerprint(
+                        {"id": f"tool:{name}", "command": command}
+                    ),
+                }
+            )
+    return tools
+
+
+def scan_reversibility_tools(*, write: bool) -> dict[str, object]:
+    discovered = discovered_reversibility_tools()
+    saved = load_saved_reversibility_registry()
+    previous_tools = saved.get("tools", {}) if isinstance(saved.get("tools", {}), dict) else {}
+    changes: list[dict[str, object]] = []
+    tagged: dict[str, object] = {}
+    for item in discovered:
+        identifier = str(item["id"])
+        previous = previous_tools.get(identifier) if isinstance(previous_tools, dict) else None
+        status = "unchanged"
+        if not isinstance(previous, dict):
+            status = "new"
+        elif previous.get("fingerprint") != item["fingerprint"] or previous.get("class") != item["class"]:
+            status = "reclassified"
+        tagged[identifier] = {
+            "kind": item["kind"],
+            "name": item["name"],
+            "command": item["command"],
+            "class": item["class"],
+            "rationale": item["rationale"],
+            "fingerprint": item["fingerprint"],
+        }
+        if status != "unchanged":
+            changes.append(
+                {
+                    "id": identifier,
+                    "status": status,
+                    "previous_class": previous.get("class") if isinstance(previous, dict) else None,
+                    "class": item["class"],
+                    "rationale": item["rationale"],
+                    "proposed_profile_update": item.get("proposed_profile_update"),
+                }
+            )
+    removed = []
+    if isinstance(previous_tools, dict):
+        for identifier in previous_tools:
+            if identifier not in tagged:
+                removed.append({"id": identifier, "status": "removed"})
+    report = {
+        "schema_version": REVERSIBILITY_SCHEMA_VERSION,
+        "prompt_version": REVERSIBILITY_PROMPT_VERSION,
+        "write": write,
+        "tool_count": len(discovered),
+        "changes": changes + removed,
+        "tools": tagged,
+        "policy": {
+            "r2": load_reversibility_policy().r2,
+            "escalate_from": load_reversibility_policy().escalate_from,
+        },
+    }
+    if write:
+        path = reversibility_config_path()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        payload = {
+            "schema_version": REVERSIBILITY_SCHEMA_VERSION,
+            "prompt_version": REVERSIBILITY_PROMPT_VERSION,
+            "policy": report["policy"],
+            "tools": tagged,
+        }
+        if path.is_file():
+            current = path.read_bytes()
+            encoded = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if current.rstrip() == encoded:
+                report["wrote"] = False
+                return report
+        atomic_json(path, payload)
+        report["wrote"] = True
+    else:
+        report["wrote"] = False
+    return report
+
+
+def print_reversibility_scan(report: Mapping[str, object], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return
+    mode = "write" if report["write"] else "dry-run"
+    print(f"reversibility scan ({mode}): {report['tool_count']} tools")
+    changes = report["changes"]
+    assert isinstance(changes, list)
+    if not changes:
+        print("no new or reclassified tools")
+    for change in changes:
+        assert isinstance(change, dict)
+        previous = change.get("previous_class")
+        if change["status"] == "removed":
+            print(f"removed {change['id']}")
+            continue
+        if previous:
+            print(f"{change['status']} {change['id']}: {previous} -> {change['class']}")
+        else:
+            print(f"{change['status']} {change['id']}: {change['class']}")
+        proposal = change.get("proposed_profile_update")
+        if isinstance(proposal, dict):
+            print(f"  proposed profile update: {json.dumps(proposal, sort_keys=True)}")
+    if report["write"] and report.get("wrote"):
+        print(f"wrote {reversibility_config_path()}")
+    elif report["write"]:
+        print("registry already up to date")
+
+
+def execute_tools(arguments: argparse.Namespace) -> int:
+    verb = arguments.tools_verb
+    if verb == "prompt":
+        if arguments.json:
+            print(
+                json.dumps(
+                    {
+                        "prompt_version": REVERSIBILITY_PROMPT_VERSION,
+                        "spec_version": REVERSIBILITY_SPEC_VERSION,
+                        "prompt": REVERSIBILITY_CLASSIFIER_PROMPT,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(REVERSIBILITY_CLASSIFIER_PROMPT, end="")
+        return 0
+    if verb == "classify":
+        if not arguments.tool:
+            raise CliLaneError("tools classify requires a tool name")
+        payload: dict[str, object] = {}
+        if arguments.args:
+            try:
+                decoded = json.loads(arguments.args)
+            except json.JSONDecodeError as error:
+                raise CliLaneError(f"invalid --args JSON: {error}") from error
+            if not isinstance(decoded, dict):
+                raise CliLaneError("--args must be a JSON object")
+            payload = decoded
+        result = classify_call(arguments.tool, payload)
+        if arguments.model_json:
+            try:
+                model_payload = json.loads(Path(arguments.model_json).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as error:
+                raise CliLaneError(f"could not read model JSON: {error}") from error
+            if not isinstance(model_payload, dict):
+                raise CliLaneError("model JSON must be an object")
+            result = apply_model_classification(result, model_payload)
+        if arguments.json:
+            print(json.dumps(result.as_dict(), indent=2, sort_keys=True))
+        else:
+            print(f"{result.rclass} {REVERSIBILITY_CLASS_NAMES[result.rclass]} ({result.rule})")
+            print(result.rationale)
+        return 0
+    if verb == "scan":
+        if arguments.write and arguments.dry_run:
+            raise CliLaneError("tools scan takes either --dry-run or --write")
+        report = scan_reversibility_tools(write=bool(arguments.write))
+        print_reversibility_scan(report, arguments.json)
+        return 0
+    raise CliLaneError("tools requires prompt, classify, or scan")
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog=PROGRAM,
@@ -8529,6 +9554,7 @@ Droid, Qwen Code, and Hermes commands on PATH.""",
     run.add_argument("--on-exit", metavar="COMMAND", help="shell command run after exit")
     run.add_argument("--request-id", metavar="KEY", help="reuse the original launch for this occurrence; retained through cleanup")
     run.add_argument("--json", action="store_true", help="emit one task receipt; with --wait, emit after exit or timeout")
+    run.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
     run.epilog = (
         "Use one key per occurrence, for example report:2026-11-08, and reuse it only for retries. "
         "A key remains bound to its original job in this state directory, even after rm/clean. "
@@ -8604,12 +9630,15 @@ Droid, Qwen Code, and Hermes commands on PATH.""",
 
     attach = commands.add_parser("attach", help="attach to a task interactively")
     attach.add_argument("target", help="task name or ID prefix; click Back to sessions for the list")
+    attach.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
 
     rename = commands.add_parser("rename", help="set a display title without changing the task name")
     rename.add_argument("target", help="task name or ID prefix")
     rename.add_argument("title", nargs="*", help="display title; omit to follow the native title again")
+    rename.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
 
     hub = commands.add_parser("hub", help="open the native session switcher")
+    hub.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
     hub.add_argument(
         "--config",
         help=(
@@ -8633,6 +9662,7 @@ Droid, Qwen Code, and Hermes commands on PATH.""",
     send.add_argument("target", help="task name or ID prefix")
     send.add_argument("message", help="text to send")
     send.add_argument("--no-enter", action="store_true", help="do not press Enter")
+    send.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
 
     key = commands.add_parser(
         "key",
@@ -8646,6 +9676,7 @@ Droid, Qwen Code, and Hermes commands on PATH.""",
     key.add_argument("target", nargs="?", help="task name or ID prefix")
     key.add_argument("keys", metavar="KEY", nargs="*", help="key names to press in order")
     key.add_argument("--list", action="store_true", help="print supported key names")
+    key.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
 
     wait = commands.add_parser("wait", help="wait for a task to finish")
     wait.add_argument("target", help="task name or ID prefix")
@@ -8656,6 +9687,7 @@ Droid, Qwen Code, and Hermes commands on PATH.""",
     stop.add_argument(
         "--grace", type=float, default=3, help="seconds before SIGKILL (default: 3)"
     )
+    stop.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
 
     remove = commands.add_parser(
         "rm", aliases=["remove"], help="remove a stopped or completed task"
@@ -8665,6 +9697,7 @@ Droid, Qwen Code, and Hermes commands on PATH.""",
     remove.add_argument(
         "--grace", type=float, default=3, help="seconds before SIGKILL (default: 3)"
     )
+    remove.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
 
     clean = commands.add_parser(
         "clean",
@@ -8682,6 +9715,25 @@ Droid, Qwen Code, and Hermes commands on PATH.""",
         action="store_true",
         help="also delete orphaned logs preserved from a lost tmux server",
     )
+    clean.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
+
+    tools = commands.add_parser(
+        "tools",
+        help="classify tools, print the reversibility prompt, or scan and tag tools",
+    )
+    tools.add_argument("--confirm", action="store_true", help="confirm a reversibility gate that requires human escalation")
+    tools_verbs = tools.add_subparsers(dest="tools_verb", required=True)
+    tools_prompt = tools_verbs.add_parser("prompt", help="print the versioned classifier prompt")
+    tools_prompt.add_argument("--json", action="store_true", help="emit JSON")
+    tools_classify = tools_verbs.add_parser("classify", help="classify one tool call")
+    tools_classify.add_argument("tool", help="tool name, such as clilane.send or fs.write")
+    tools_classify.add_argument("--args", help="JSON object of call arguments")
+    tools_classify.add_argument("--model-json", help="optional model classification JSON; may raise, never lower")
+    tools_classify.add_argument("--json", action="store_true", help="emit JSON")
+    tools_scan = tools_verbs.add_parser("scan", help="scan registered tools and propose registry updates")
+    tools_scan.add_argument("--dry-run", action="store_true", help="report without writing; this is the default")
+    tools_scan.add_argument("--write", action="store_true", help="write reversibility.json idempotently")
+    tools_scan.add_argument("--json", action="store_true", help="emit JSON")
 
     orphans = commands.add_parser(
         "orphans",
@@ -8718,6 +9770,16 @@ def execute_run(parts: Sequence[str]) -> int:
     try:
         request = parse_run_request(parts)
         as_json = request.json
+        enforce_reversibility_gate(
+            "clilane.run",
+            {
+                "name": request.name,
+                "command": list(request.command) if request.command is not None else None,
+                "profile": request.profile,
+                "on_exit": request.on_exit,
+            },
+            confirm=request.confirm,
+        )
         task = run_requested_task(request, os.environ, os.getcwd())
         reused = task.launch_reused
         if not as_json:
@@ -8743,6 +9805,9 @@ def execute_run(parts: Sequence[str]) -> int:
 
 
 def execute(arguments: argparse.Namespace) -> int:
+    if arguments.action not in {None, "run"}:
+        tool, payload, confirm = cli_reversibility_arguments(arguments)
+        enforce_reversibility_gate(tool, payload, confirm=confirm)
     if arguments.action in {None, "hub", "list", "ls", "ps", "history", "status", "read", "log", "rename"}:
         with registry_lock():
             backfill_records(list_tasks())
@@ -8851,6 +9916,8 @@ def execute(arguments: argparse.Namespace) -> int:
         return print_orphans(arguments.json)
     if arguments.action == "watch":
         return watch_tasks(arguments.interval)
+    if arguments.action == "tools":
+        return execute_tools(arguments)
     raise CliLaneError(f"unknown action: {arguments.action}")
 
 

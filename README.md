@@ -37,7 +37,7 @@ the Python standard library only, MIT, macOS and Linux.
 ```bash
 brew install minglong51/tap/clilane   # or install from the repository, below
 tmux -V                               # must print 3.6 or newer
-clilane run demo -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
+clilane run demo --confirm -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
 clilane ps
 # `run` can return before the command has printed. Poll with a bound.
 i=0
@@ -62,7 +62,7 @@ printf '%s\n' "$demo_output"          # prints: hello
 When you are done:
 
 ```bash
-clilane stop demo && clilane rm demo
+clilane stop demo --confirm && clilane rm demo --confirm
 ```
 
 Run `clilane` with no arguments to open Sessions, the switcher across lanes.
@@ -219,7 +219,7 @@ Start a command. Everything after `--` is passed as exact arguments without an
 extra shell:
 
 ```bash
-clilane run demo -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
+clilane run demo --confirm -- python3 -u -c 'import time; print("hello"); time.sleep(300)'
 ```
 
 You can immediately see and inspect it:
@@ -257,16 +257,16 @@ clilane attach demo
 Stop and remove it when finished:
 
 ```bash
-clilane stop demo
-clilane rm demo
+clilane stop demo --confirm
+clilane rm demo --confirm
 ```
 
 Agent CLIs use the same lifecycle:
 
 ```bash
-clilane run codex-app -C ~/projects/sample-app -- codex
-clilane run kimi-research -C ~/projects/research -- kimi
-clilane run claude-api -C ~/projects/api -- claude
+clilane run codex-app --confirm -C ~/projects/sample-app -- codex
+clilane run kimi-research --confirm -C ~/projects/research -- kimi
+clilane run claude-api --confirm -C ~/projects/api -- claude
 ```
 
 The named command must already be installed on that host.
@@ -600,7 +600,7 @@ named `agt` for compatibility with tasks created before the project was renamed.
 
 | Command | Behavior |
 |---|---|
-| `run NAME [-C DIR] [--on-exit COMMAND] [--wait] -- COMMAND [ARG ...]` | Start a raw background task. `DIR` defaults to the current directory. `--wait` blocks and returns the command's exit status; `--timeout` returns 124. `--json` emits one task receipt. `--request-id KEY` makes a retry reuse the original launch instead of starting a second one. |
+| `run NAME [-C DIR] [--on-exit COMMAND] [--wait] [--confirm] -- COMMAND [ARG ...]` | Start a raw background task. `DIR` defaults to the current directory. `--wait` blocks and returns the command's exit status; `--timeout` returns 124. `--json` emits one task receipt. `--request-id KEY` makes a retry reuse the original launch instead of starting a second one. `--confirm` accepts the R4 launch gate. |
 | `run NAME --profile PROFILE [-C DIR] [--on-exit COMMAND] [--wait]` | Start a task from a clean launch profile. The profile's cwd rule determines whether `-C` is required or forbidden. |
 | `list`, `ls`, `ps` | List tasks on the current host. `--json` emits an array. |
 | `history` | List retained jobs by ID, including finished ones whose terminal is gone. `--json` adds `title`, `terminal_available`, and `resumed_from`. |
@@ -621,6 +621,13 @@ named `agt` for compatibility with tasks created before the project was renamed.
 | `clean` | Remove completed, stopped, incomplete, and lost tasks. Running tasks and orphaned logs remain. `--dry-run` reports only; `--orphans` also deletes orphaned logs. |
 | `orphans` | List tasks whose tmux server died but whose logs survive. Supports `--json`. `log` and `status` then use the id shown there or in `history`, not the task name. |
 | `watch` | Refresh the current-host task list. `--interval` defaults to 1 second. |
+| `tools prompt` | Print the versioned R0–R4 classifier prompt. |
+| `tools classify TOOL [--args JSON]` | Classify one tool call. Unknown tools default to R4. |
+| `tools scan [--dry-run\|--write]` | Scan registered tools, report new or reclassified entries, and optionally write `reversibility.json`. |
+
+Mutating commands are gated by reversibility class. R3 and R4 require
+`--confirm`, `CLILANE_CONFIRM=yes`, or an interactive `yes`. See
+[docs/reversibility.md](docs/reversibility.md).
 
 The `--on-exit` hook runs through `/bin/sh -c` in the task's working directory
 after the task process exits, with `CLILANE_TASK_NAME`, `CLILANE_TASK_ID`,
@@ -670,6 +677,9 @@ running.
 | `~/.config/clilane/fleet.json` | Default versioned fleet inventory. |
 | `~/.config/clilane/hub.json` | Optional switcher overrides, up to nine agents; absent files enable agent discovery. |
 | `~/.config/clilane/profiles.json` | Strict clean-launch profile definitions. |
+| `~/.config/clilane/reversibility.json` | Saved R0–R4 tool tags and gate policy written by `clilane tools scan --write`. |
+| `~/.config/clilane/tools.json` | Optional extra tools included in the weekly reversibility scan. |
+| `CLILANE_CONFIRM` | Set to `yes` to confirm an R3 or R4 gate in non-interactive scripts. |
 | `XDG_CONFIG_HOME` | Moves the default fleet, hub, and profile configs under `$XDG_CONFIG_HOME/clilane/`. |
 | `CLILANE_TMUX_SOCKET` | Overrides the dedicated local tmux socket. |
 | `CLILANE_STATE_HOME` | Overrides the local state root; it must be absolute. |

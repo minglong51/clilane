@@ -5,6 +5,10 @@ tags; pull request numbers are in parentheses.
 
 ## [Unreleased]
 
+### Added
+
+- Reversibility classes R0–R4 classify clilane tools and configured launches. A runtime gate requires human confirmation for R3 and R4, R2 policy is configurable, and `clilane tools scan` reports or writes tagged tools, including newly added profiles and `tools.json` entries. See `docs/reversibility.md`.
+
 ### Fixed
 
 - Linux test flakes: the observer integration test no longer assumes that an external process is always refused as `task-process-not-owned`, which failed when the suite ran under a process owned by another user. It now asserts that the external process is refused, with `task-process-invalid`, `task-process-not-owned`, or `task-ancestry-limit`, since which of these applies depends on the host's process tree. The record-replacement test keeps replaced files linked so a reused inode cannot hide the swap, and the collector repository-write test no longer fails when the test runner itself has written `scripts/__pycache__`.
@@ -14,6 +18,7 @@ tags; pull request numbers are in parentheses.
 
 - The README opens with a quickstart and a tmux 3.6+ warning, compares clilane with pm2 and supervisord, and uses the lowercase name `clilane` in prose. The **Leave CliLane** menu label is quoted as the program shows it.
 - The quickstart waits, with a bound and explicit failure output, until the first `read demo` contains `hello`. Ubuntu 24.04 and Debian 13 now include a tested tmux 3.7c tarball build. `scripts/README.md` documents the provider-qualification tools that Homebrew and single-file installs do not ship.
+- `docs/reversibility.md` documents the R0–R4 classifier prompt, runtime gate, and weekly `clilane tools scan` workflow.
 
 ### Changed
 

@@ -911,6 +911,7 @@ class RealTmuxProfileTests(unittest.TestCase):
             PROVIDER_AUTH_TOKEN="provider-allowed-sentinel",
             LC_NUMERIC="locale-denied-sentinel",
             LC_CTYPE="C",
+            CLILANE_CONFIRM="yes",
         )
         self.profile_path = self.config / "clilane" / "profiles.json"
         self.hub_path = self.config / "clilane" / "hub.json"
