@@ -6,9 +6,9 @@ A standard install is the single-file executable only.
 
 Most of the unit suite exists to keep this tooling honest. Provider evidence,
 probes, collectors, Codex protocol analysis, replay, and qualification still
-make up the bulk of `tests/test_*.py`. The remaining tests cover profiles, job
-reliability, tmux-version checks, the release workflow, and reversibility
-classification.
+make up the bulk of `tests/test_*.py`. The remaining tests cover the
+confidence-tag evaluation harness, profiles, job reliability, tmux-version
+checks, the release workflow, and reversibility classification.
 
 ## Provider qualification
 
@@ -29,6 +29,7 @@ and recovery events. They do not change `run`, `ps`, or `read`.
 | `codex_replay.py` | Replay recorded Codex protocol evidence. `--check` is the CI gate. |
 | `codex_qualification.py` | Drive synthetic Codex qualification scenarios. |
 | `codex_qualification_evidence.py` | Check `docs/designs/codex-qualification.json`. `--check` is the CI gate. |
+| `confidence_eval.py` | Run the arXiv:2611.31228 confidence-tag evaluation. `--check` is the offline mock gate. |
 
 Typical offline checks from the repository root:
 
@@ -41,6 +42,19 @@ python3 -B scripts/codex_qualification_evidence.py --check
 Live collectors need the matching provider CLI installed and write captures
 outside the tree. Do not commit raw transcripts, home-directory paths, or
 account tokens.
+
+## Confidence-tag evaluation
+
+`confidence_eval.py` measures the arXiv:2611.31228 pattern: verbalized
+confidence stays saturated at the first error, while an injected
+low-confidence tag can still steer later repair. Mock mode is offline and
+is the CI gate. Live mode calls Claude, Gemini, and Opus through their CLIs,
+optionally as clilane lanes. See [docs/confidence-eval.md](../docs/confidence-eval.md).
+
+```bash
+python3 scripts/confidence_eval.py run --check --out /tmp/confidence-eval
+python3 -m unittest -v tests.test_confidence_eval
+```
 
 ## Crash-recovery measurement
 

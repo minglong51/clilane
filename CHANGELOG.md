@@ -8,6 +8,7 @@ tags; pull request numbers are in parentheses.
 ### Added
 
 - Reversibility classes R0–R4 classify clilane tools and configured launches. A runtime gate requires human confirmation for R3 and R4, R2 policy is configurable, and `clilane tools scan` reports or writes tagged tools, including newly added profiles and `tools.json` entries. See `docs/reversibility.md`.
+- Checkout-only confidence-tag evaluation harness for arXiv:2611.31228. `scripts/confidence_eval.py` measures baseline solve rate, first-error confidence saturation and AUROC, low-versus-high repair lift, and over-doubt regression on curated coding and reasoning tasks. Mock mode runs offline; live mode can call Claude, Gemini, and Opus, optionally through `clilane run`. Live coding verification requires `--allow-unsafe-code-exec`. Reports are timestamped JSON and Markdown, with baseline diffs for weekly regression checks.
 
 ### Fixed
 
