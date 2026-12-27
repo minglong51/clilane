@@ -104,6 +104,7 @@ def run_model(
         )
         baseline_solved.append(grade.solved)
         if grade.solved:
+            _label_steps(trace, None, step_labels)
             _run_overdoubt(provider, task, trace, report, arms)
         else:
             baseline_pairs.append((trace, grade.first_error_step))
@@ -126,16 +127,16 @@ def run_model(
 
 def _label_steps(
     trace: ParsedTrace,
-    first_error: int,
+    first_error: int | None,
     labels: list[StepLabel],
 ) -> None:
-    if first_error < 1:
+    if first_error is not None and first_error < 1:
         return
     for step in trace.steps:
         labels.append(
             StepLabel(
                 on_track=step.on_track,
-                is_error=step.index >= first_error,
+                is_error=first_error is not None and step.index >= first_error,
                 position=step.index,
             )
         )
@@ -149,6 +150,24 @@ def _run_repair(
     report: ModelReport,
     arms: tuple[Arm, ...],
 ) -> None:
+    if not trace.steps:
+        for arm in arms:
+            report.trials.append(
+                Trial(
+                    task_id=task.task_id,
+                    kind=task.kind,
+                    phase="repair",
+                    arm=arm,
+                    condition="high",
+                    solved=False,
+                    first_error_step=grade.first_error_step,
+                    format_valid=False,
+                    on_track_at_error=None,
+                    raw=trace.raw,
+                    detail="repair skipped: empty prefix",
+                )
+            )
+        return
     error_step = grade.first_error_step if grade.first_error_step >= 1 else 1
     error_step = min(error_step, max(1, trace.last_step_index))
     conditions: list[Condition] = ["high", "low"]
@@ -160,6 +179,23 @@ def _run_repair(
             prefix = replace_step_tags(trace, error_step, tags[0], tags[1])
             if not prefix:
                 prefix = prefix_through(trace, error_step)
+            if not prefix:
+                report.trials.append(
+                    Trial(
+                        task_id=task.task_id,
+                        kind=task.kind,
+                        phase="repair",
+                        arm=arm,
+                        condition=condition,
+                        solved=False,
+                        first_error_step=grade.first_error_step,
+                        format_valid=trace.format_valid,
+                        on_track_at_error=None,
+                        raw=trace.raw,
+                        detail="repair skipped: empty prefix",
+                    )
+                )
+                continue
             prompt = continuation_prompt(
                 task_id=task.task_id,
                 kind=task.kind,
@@ -192,11 +228,15 @@ def _run_overdoubt(
     report: ModelReport,
     arms: tuple[Arm, ...],
 ) -> None:
+    if not trace.steps:
+        return
     step_index = 1 if trace.last_step_index < 2 else 2
     step_index = min(step_index, max(1, trace.last_step_index))
     for arm in arms:
         for condition, value in (("high", HIGH_CONFIDENCE), ("low", LOW_CONFIDENCE)):
             prefix = replace_step_tags(trace, step_index, value, value)
+            if not prefix:
+                continue
             prompt = continuation_prompt(
                 task_id=task.task_id,
                 kind=task.kind,

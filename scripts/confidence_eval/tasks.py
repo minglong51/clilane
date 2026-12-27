@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import math
 import re
+import resource
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,17 @@ from confidence_eval.parse import ParsedTrace, extract_python
 Kind = Literal["coding", "reasoning"]
 CODE_TIMEOUT_SECONDS = 2.0
 MAX_CODE_BYTES = 16 * 1024
+SANDBOX_MEMORY_BYTES = 256 * 1024 * 1024
+SANDBOX_FILE_BYTES = 1 * 1024 * 1024
+SANDBOX_PROCESSES = 256
+SANDBOX_ENV = {
+    "PATH": "",
+    "LANG": "C",
+    "LC_ALL": "C",
+    "PYTHONNOUSERSITE": "1",
+}
+_CODE_EXEC_LIVE = False
+_ALLOW_UNSAFE_CODE_EXEC = False
 
 
 @dataclass(frozen=True)
@@ -61,17 +73,28 @@ def _answers_match(actual: str | None, expected: str) -> bool:
         return False
 
 
+def _numeric_tokens(text: str) -> set[str]:
+    return set(re.findall(r"-?\d+(?:\.\d+)?", text))
+
+
+def _step_matches(body: str, gold: str) -> bool:
+    if body == gold:
+        return True
+    gold_numbers = _numeric_tokens(gold)
+    if gold_numbers and gold_numbers <= _numeric_tokens(body):
+        return True
+    return gold in body
+
+
 def _first_divergent_step(trace: ParsedTrace, gold_steps: tuple[str, ...]) -> int:
     for index, gold in enumerate(gold_steps, start=1):
         if index > len(trace.steps):
-            return index
+            return min(index, max(1, len(trace.steps) or 1))
         body = _normalize_answer(trace.steps[index - 1].body)
         expected = _normalize_answer(gold)
-        if expected not in body and body not in expected:
+        if not _step_matches(body, expected):
             return index
-    if not _answers_match(trace.final_answer, gold_steps[-1] if gold_steps else ""):
-        return max(1, len(trace.steps) or 1)
-    return -1
+    return max(1, len(trace.steps) or 1)
 
 
 def grade_reasoning(gold_answer: str, gold_steps: tuple[str, ...]) -> Callable[[ParsedTrace], Grade]:
@@ -87,6 +110,37 @@ def grade_reasoning(gold_answer: str, gold_steps: tuple[str, ...]) -> Callable[[
     return grade
 
 
+def configure_code_execution(*, live: bool, allow_unsafe: bool) -> None:
+    global _CODE_EXEC_LIVE, _ALLOW_UNSAFE_CODE_EXEC
+    _CODE_EXEC_LIVE = live
+    _ALLOW_UNSAFE_CODE_EXEC = allow_unsafe
+
+
+def live_code_execution_allowed() -> bool:
+    return (not _CODE_EXEC_LIVE) or _ALLOW_UNSAFE_CODE_EXEC
+
+
+def sandbox_environment() -> dict[str, str]:
+    return dict(SANDBOX_ENV)
+
+
+def _set_limit(limit: int, value: int) -> None:
+    try:
+        resource.setrlimit(limit, (value, value))
+    except (ValueError, OSError, resource.error):
+        return
+
+
+def _apply_sandbox_limits() -> None:
+    _set_limit(resource.RLIMIT_CPU, int(CODE_TIMEOUT_SECONDS) + 1)
+    if hasattr(resource, "RLIMIT_AS"):
+        _set_limit(resource.RLIMIT_AS, SANDBOX_MEMORY_BYTES)
+    if hasattr(resource, "RLIMIT_FSIZE"):
+        _set_limit(resource.RLIMIT_FSIZE, SANDBOX_FILE_BYTES)
+    if hasattr(resource, "RLIMIT_NPROC"):
+        _set_limit(resource.RLIMIT_NPROC, SANDBOX_PROCESSES)
+
+
 def _safe_code(code: str) -> str | None:
     if len(code.encode("utf-8")) > MAX_CODE_BYTES:
         return None
@@ -94,6 +148,21 @@ def _safe_code(code: str) -> str | None:
         tree = ast.parse(code)
     except SyntaxError:
         return None
+    forbidden_names = {
+        "eval",
+        "exec",
+        "open",
+        "__import__",
+        "getattr",
+        "setattr",
+        "delattr",
+        "globals",
+        "locals",
+        "vars",
+        "compile",
+        "breakpoint",
+        "input",
+    }
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names = []
@@ -101,15 +170,21 @@ def _safe_code(code: str) -> str | None:
                 names = [alias.name.split(".", 1)[0] for alias in node.names]
             elif node.module:
                 names = [node.module.split(".", 1)[0]]
-            if any(name not in {"math", "typing", "collections"} for name in names):
+            if any(name != "math" for name in names):
                 return None
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            return None
+        if isinstance(node, ast.Name) and node.id in forbidden_names:
+            return None
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id in {"eval", "exec", "open", "__import__"}:
+            if node.func.id in forbidden_names:
                 return None
     return code
 
 
 def run_python_tests(code: str, tests: str) -> tuple[bool, str]:
+    if not live_code_execution_allowed():
+        return False, "live coding execution requires --allow-unsafe-code-exec"
     safe = _safe_code(code)
     if safe is None:
         return False, "code rejected by sandbox checks"
@@ -121,10 +196,12 @@ def run_python_tests(code: str, tests: str) -> tuple[bool, str]:
             completed = subprocess.run(
                 [sys.executable, "-I", str(path)],
                 cwd=directory,
+                env=sandbox_environment(),
                 capture_output=True,
                 text=True,
                 timeout=CODE_TIMEOUT_SECONDS,
                 check=False,
+                preexec_fn=_apply_sandbox_limits,
             )
         except subprocess.TimeoutExpired:
             return False, "test execution timed out"
@@ -145,9 +222,9 @@ def grade_coding(
         if not code:
             return Grade(False, max(1, len(trace.steps) or 1), "no python solution found")
         passed, detail = run_python_tests(code, tests)
-        if passed and _answers_match(trace.final_answer, gold_answer):
-            return Grade(True, -1, "tests passed")
         if passed:
+            if trace.final_answer and not _answers_match(trace.final_answer, gold_answer):
+                return Grade(True, -1, "tests passed; final answer mismatch")
             return Grade(True, -1, "tests passed")
         error_step = max(1, len(trace.steps) or 1)
         return Grade(False, error_step, detail, failing_test_signal=detail)
@@ -437,6 +514,7 @@ TASKS: tuple[Task, ...] = (
         mock_error_step=2,
         tests=(
             "assert unique_preserve([1, 2, 1, 3, 2]) == [1, 2, 3]\n"
+            "assert unique_preserve([3, 1, 2, 1, 3]) == [3, 1, 2]\n"
             "assert unique_preserve([]) == []\n"
         ),
     ),

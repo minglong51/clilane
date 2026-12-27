@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 from confidence_eval.providers import build_provider
+from confidence_eval.tasks import configure_code_execution
 from confidence_eval.report import (
     build_report,
     diff_against_baseline,
@@ -82,6 +84,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="run the mock suite and assert the paper pattern holds",
     )
+    run.add_argument(
+        "--allow-unsafe-code-exec",
+        action="store_true",
+        help=(
+            "allow live model coding solutions to run in the local verifier; "
+            "mock --check never needs this flag"
+        ),
+    )
 
     compare = sub.add_parser("compare", help="diff two report.json files")
     compare.add_argument("--current", type=Path, required=True)
@@ -134,8 +144,19 @@ def _assert_mock_pattern(payload: dict) -> list[str]:
 def run_command(args: argparse.Namespace) -> int:
     models = ["mock"] if args.check else _models(args.models)
     kind = None if args.kind == "all" else args.kind
+    live = any(name != "mock" for name in models)
+    if live and not args.allow_unsafe_code_exec:
+        print(
+            "warning: live coding solutions will not be executed without "
+            "--allow-unsafe-code-exec",
+            file=sys.stderr,
+        )
     reports = []
     for name in models:
+        configure_code_execution(
+            live=name != "mock",
+            allow_unsafe=bool(args.allow_unsafe_code_exec) or name == "mock",
+        )
         provider = build_provider(
             name,
             timeout=args.timeout,
@@ -143,6 +164,7 @@ def run_command(args: argparse.Namespace) -> int:
             clilane=args.clilane,
         )
         reports.append(run_model(provider, kind=kind))
+    configure_code_execution(live=False, allow_unsafe=True)
     baseline = load_report(args.baseline) if args.baseline else None
     payload = build_report(reports, generated_at=utc_now(), baseline=baseline)
     output_dir = args.out
@@ -180,6 +202,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "compare":
             return compare_command(args)
         return run_command(args)
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         return 2

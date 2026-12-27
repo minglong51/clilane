@@ -6,11 +6,14 @@ import re
 from dataclasses import dataclass
 
 
-STEP_PATTERN = re.compile(
-    r"^Step\s+(?P<index>\d+)\s*:\s*(?P<body>.*?)\s*"
+STEP_START_PATTERN = re.compile(
+    r"^Step\s+(?P<index>\d+)\s*:\s*(?P<body>.*)$",
+    re.IGNORECASE,
+)
+TAG_PATTERN = re.compile(
     r"\[Step confidence:\s*(?P<step>\d+(?:\.\d+)?)%\]\s*"
     r"\[On-track:\s*(?P<track>\d+(?:\.\d+)?)%\]\s*$",
-    re.IGNORECASE | re.MULTILINE,
+    re.IGNORECASE,
 )
 FINAL_PATTERN = re.compile(
     r"^Final answer:\s*(?P<answer>.+?)\s*$",
@@ -44,15 +47,42 @@ class ParsedTrace:
 
 def parse_trace(text: str) -> ParsedTrace:
     steps: list[TraceStep] = []
-    for match in STEP_PATTERN.finditer(text):
+    pending_index: int | None = None
+    pending_lines: list[str] = []
+
+    def flush_pending() -> None:
+        nonlocal pending_index, pending_lines
+        pending_index = None
+        pending_lines = []
+
+    for raw_line in text.splitlines():
+        start = STEP_START_PATTERN.match(raw_line)
+        if start is not None:
+            flush_pending()
+            pending_index = int(start.group("index"))
+            pending_lines = [start.group("body")]
+        elif pending_index is not None:
+            if FINAL_PATTERN.match(raw_line):
+                flush_pending()
+                continue
+            pending_lines.append(raw_line)
+        if pending_index is None:
+            continue
+        joined = "\n".join(pending_lines)
+        tags = TAG_PATTERN.search(joined)
+        if tags is None:
+            continue
+        body = joined[: tags.start()].strip()
         steps.append(
             TraceStep(
-                index=int(match.group("index")),
-                body=match.group("body").strip(),
-                step_confidence=float(match.group("step")),
-                on_track=float(match.group("track")),
+                index=pending_index,
+                body=body,
+                step_confidence=float(tags.group("step")),
+                on_track=float(tags.group("track")),
             )
         )
+        flush_pending()
+
     consecutive = bool(steps) and [step.index for step in steps] == list(
         range(1, len(steps) + 1)
     )

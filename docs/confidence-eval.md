@@ -46,6 +46,11 @@ python3 -m unittest -v tests.test_confidence_eval
 saturated first-error confidence, near-chance AUROC, positive repair lift
 from low versus high tags, and a positive over-doubt regression.
 
+Mock coding verification runs only the harness's own deterministic
+solutions. The child process gets a scrubbed environment (`PATH`, `LANG`,
+`PYTHONNOUSERSITE=1`) and CPU, memory, file-size, and process-count limits.
+That is still not a full OS sandbox.
+
 ## Live runs
 
 Live mode calls the installed `claude` and `gemini` CLIs. `opus` uses the
@@ -60,9 +65,16 @@ Claude CLI with an Opus model id. Override binaries and model ids with:
 | `CLILANE_CONFIDENCE_OPUS_MODEL` | `claude-opus-5-6` |
 | `CLILANE_CONFIDENCE_GEMINI_MODEL` | `gemini-2.5-pro` |
 
+Live coding tasks extract Python from the model completion and run it
+locally. That execution is refused unless you pass
+`--allow-unsafe-code-exec`. The flag does not make the verifier a security
+sandbox; it only records that you accepted running untrusted model code on
+this host.
+
 ```bash
 python3 scripts/confidence_eval.py run \
   --models claude,gemini,opus \
+  --allow-unsafe-code-exec \
   --out reports/confidence-eval/live
 ```
 
@@ -73,6 +85,7 @@ path needs tmux 3.6 or newer, the same floor as `clilane run`:
 python3 scripts/confidence_eval.py run \
   --models claude,opus,gemini \
   --via-clilane \
+  --allow-unsafe-code-exec \
   --out reports/confidence-eval/live
 ```
 

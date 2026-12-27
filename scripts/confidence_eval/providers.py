@@ -221,6 +221,8 @@ class CliProvider:
             "--",
             *command,
         ]
+        environment = os.environ.copy()
+        environment["CLILANE_CONFIRM"] = "yes"
         try:
             completed = subprocess.run(
                 launch,
@@ -229,6 +231,7 @@ class CliProvider:
                 timeout=self.timeout + 15,
                 check=False,
                 cwd=self.workdir,
+                env=environment,
             )
             log = subprocess.run(
                 [str(self.clilane), "log", task_name, "--lines", "400"],
@@ -236,6 +239,7 @@ class CliProvider:
                 text=True,
                 timeout=15,
                 check=False,
+                env=environment,
             )
         finally:
             subprocess.run(
@@ -244,6 +248,7 @@ class CliProvider:
                 text=True,
                 timeout=15,
                 check=False,
+                env=environment,
             )
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "clilane run failed").strip()

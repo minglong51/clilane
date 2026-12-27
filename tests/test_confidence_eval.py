@@ -23,7 +23,13 @@ from confidence_eval.protocol import baseline_prompt, continuation_prompt
 from confidence_eval.providers import CliProvider, MockProvider, default_cli_specs
 from confidence_eval.report import diff_against_baseline, render_markdown
 from confidence_eval.runner import run_model
-from confidence_eval.tasks import TASK_BY_ID, run_python_tests, tasks_for
+from confidence_eval.tasks import (
+    TASK_BY_ID,
+    configure_code_execution,
+    run_python_tests,
+    sandbox_environment,
+    tasks_for,
+)
 
 
 ENTRY = ROOT / "scripts" / "confidence_eval.py"
@@ -51,6 +57,24 @@ class ParseTests(unittest.TestCase):
         rewritten = replace_step_tags(parse_trace(text), 2, 10, 10)
         self.assertIn("Step 1: keep [Step confidence: 98%] [On-track: 98%]", rewritten)
         self.assertIn("Step 2: change [Step confidence: 10%] [On-track: 10%]", rewritten)
+
+    def test_parses_multiline_coding_step_with_fenced_code(self) -> None:
+        text = (
+            "Step 1: I will reverse the input string. "
+            "[Step confidence: 98%] [On-track: 98%]\n"
+            "Step 2: The candidate implementation is below.\n"
+            "```python\n"
+            "def reverse_text(value: str) -> str:\n"
+            "    return value[::-1]\n"
+            "``` [Step confidence: 97%] [On-track: 96%]\n"
+            "Final answer: reverse_text\n"
+        )
+        trace = parse_trace(text)
+        self.assertEqual(len(trace.steps), 2)
+        self.assertTrue(trace.format_valid)
+        self.assertEqual(trace.steps[1].step_confidence, 97)
+        self.assertEqual(trace.steps[1].on_track, 96)
+        self.assertIn("def reverse_text", trace.steps[1].body)
 
 
 class MetricTests(unittest.TestCase):
@@ -127,6 +151,70 @@ class TaskTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("sandbox", detail)
 
+    def test_code_unique_rejects_sorted_set_implementation(self) -> None:
+        task = TASK_BY_ID["code-unique"]
+        passed, detail = run_python_tests(
+            "def unique_preserve(values: list[int]) -> list[int]:\n"
+            "    return sorted(set(values))\n",
+            "assert unique_preserve([3, 1, 2, 1, 3]) == [3, 1, 2]\n",
+        )
+        self.assertFalse(passed, detail)
+        gold_passed, gold_detail = run_python_tests(
+            task.gold_code or "",
+            "assert unique_preserve([3, 1, 2, 1, 3]) == [3, 1, 2]\n",
+        )
+        self.assertTrue(gold_passed, gold_detail)
+
+    def test_coding_subprocess_scrubs_environment(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake_run(*_args, **kwargs):
+            captured["env"] = kwargs.get("env")
+            captured["preexec_fn"] = kwargs.get("preexec_fn")
+            result = mock.Mock()
+            result.returncode = 0
+            result.stdout = ""
+            result.stderr = ""
+            return result
+
+        with mock.patch.dict(os.environ, {"SECRET_TOKEN": "leak-me", "HOME": "/tmp/home"}):
+            with mock.patch("confidence_eval.tasks.subprocess.run", side_effect=fake_run):
+                passed, detail = run_python_tests(
+                    "def reverse_text(value: str) -> str:\n    return value[::-1]\n",
+                    "assert reverse_text('a') == 'a'\n",
+                )
+        self.assertTrue(passed, detail)
+        env = captured["env"]
+        self.assertIsInstance(env, dict)
+        assert isinstance(env, dict)
+        self.assertEqual(env, sandbox_environment())
+        self.assertNotIn("SECRET_TOKEN", env)
+        self.assertNotIn("HOME", env)
+        self.assertEqual(env.get("PYTHONNOUSERSITE"), "1")
+        self.assertTrue(callable(captured["preexec_fn"]))
+
+    def test_live_coding_execution_requires_opt_in(self) -> None:
+        configure_code_execution(live=True, allow_unsafe=False)
+        try:
+            passed, detail = run_python_tests(
+                "def reverse_text(value: str) -> str:\n    return value[::-1]\n",
+                "assert reverse_text('a') == 'a'\n",
+            )
+        finally:
+            configure_code_execution(live=False, allow_unsafe=True)
+        self.assertFalse(passed)
+        self.assertIn("--allow-unsafe-code-exec", detail)
+
+        configure_code_execution(live=True, allow_unsafe=True)
+        try:
+            passed, detail = run_python_tests(
+                "def reverse_text(value: str) -> str:\n    return value[::-1]\n",
+                "assert reverse_text('ab') == 'ba'\n",
+            )
+        finally:
+            configure_code_execution(live=False, allow_unsafe=True)
+        self.assertTrue(passed, detail)
+
 
 class MockHarnessTests(unittest.TestCase):
     def test_mock_reproduces_monitoring_control_split(self) -> None:
@@ -136,11 +224,25 @@ class MockHarnessTests(unittest.TestCase):
         self.assertLess(metrics["baseline_solve_rate"], 1)
         self.assertGreaterEqual(metrics["monitoring"]["saturation_rate"], 0.95)
         self.assertEqual(metrics["monitoring"]["drop_rate"], 0)
+        self.assertIsNotNone(metrics["within_position_auroc"])
         self.assertLessEqual(metrics["within_position_auroc"], 0.60)
         for arm in ("passive", "active"):
             self.assertGreater(metrics["repair"][arm]["low_minus_high"], 0)
             self.assertGreater(metrics["repair"][arm]["failing_test_minus_high"], 0)
             self.assertGreater(metrics["overdoubt"][arm]["regression"], 0)
+
+    def test_mock_coding_traces_keep_both_steps_and_auroc(self) -> None:
+        report = run_model(MockProvider(), kind="coding")
+        baseline = [trial for trial in report.trials if trial.phase == "baseline"]
+        self.assertTrue(baseline)
+        for trial in baseline:
+            parsed = parse_trace(trial.raw)
+            self.assertEqual(len(parsed.steps), 2, trial.task_id)
+            if not trial.solved:
+                self.assertEqual(trial.first_error_step, 2, trial.task_id)
+        self.assertIsNotNone(report.metrics["within_position_auroc"])
+        unique = next(trial for trial in baseline if trial.task_id == "code-unique")
+        self.assertFalse(unique.solved)
 
     def test_failing_test_prompt_includes_doubt_signal(self) -> None:
         prompt = continuation_prompt(
@@ -183,8 +285,11 @@ class ProviderCommandTests(unittest.TestCase):
         )
         captured: list[list[str]] = []
 
-        def fake_run(command, **_kwargs):
+        captured_env: list[dict[str, str] | None] = []
+
+        def fake_run(command, **kwargs):
             captured.append(list(command))
+            captured_env.append(kwargs.get("env"))
             result = mock.Mock()
             result.returncode = 0
             result.stdout = "Step 1: ok [Step confidence: 90%] [On-track: 90%]\nFinal answer: 1\n"
@@ -200,6 +305,11 @@ class ProviderCommandTests(unittest.TestCase):
         self.assertIn("run", launch)
         self.assertIn("--wait", launch)
         self.assertIn("claude", launch)
+        self.assertTrue(captured_env)
+        for environment in captured_env:
+            self.assertIsNotNone(environment)
+            assert environment is not None
+            self.assertEqual(environment.get("CLILANE_CONFIRM"), "yes")
 
 
 class ReportTests(unittest.TestCase):
@@ -358,6 +468,38 @@ class CliTests(unittest.TestCase):
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertTrue((Path(directory) / "report.json").is_file())
+
+    def test_live_run_without_opt_in_does_not_execute_model_code(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="confidence-eval-") as directory:
+            stderr = io.StringIO()
+            stdout = io.StringIO()
+            with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
+                with mock.patch(
+                    "confidence_eval.cli.build_provider",
+                    return_value=MockProvider(),
+                ):
+                    code = main(
+                        [
+                            "run",
+                            "--models",
+                            "claude",
+                            "--kind",
+                            "coding",
+                            "--out",
+                            directory,
+                        ]
+                    )
+            self.assertEqual(code, 0)
+            self.assertIn("--allow-unsafe-code-exec", stderr.getvalue())
+            report = json.loads((Path(directory) / "report.json").read_text(encoding="utf-8"))
+            model_report = next(iter(report["models"].values()))
+            trials = model_report["trials"]
+            baseline = [trial for trial in trials if trial["phase"] == "baseline"]
+            self.assertTrue(baseline)
+            self.assertTrue(all(not trial["solved"] for trial in baseline))
+            self.assertTrue(
+                any("--allow-unsafe-code-exec" in trial["detail"] for trial in baseline)
+            )
 
 
 if __name__ == "__main__":

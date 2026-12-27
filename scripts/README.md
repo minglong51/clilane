@@ -4,11 +4,11 @@ These programs live in the git checkout. They are **not** installed by
 `brew install minglong51/tap/clilane` or by copying `bin/clilane` onto `PATH`.
 A standard install is the single-file executable only.
 
-Most of the unit suite exists to keep this tooling honest. Of the 333 tests
+Most of the unit suite exists to keep this tooling honest. Of the 339 tests
 collected from `tests/test_*.py`, 243 cover provider evidence, probes,
-collectors, Codex protocol analysis, replay, and qualification. Eighteen cover
-the confidence-tag evaluation harness. The remaining 72 cover profiles, job
-reliability, tmux-version checks, and the release workflow.
+collectors, Codex protocol analysis, replay, and qualification. Twenty-four
+cover the confidence-tag evaluation harness. The remaining 72 cover profiles,
+job reliability, tmux-version checks, and the release workflow.
 
 ## Provider qualification
 

@@ -7,7 +7,7 @@ tags; pull request numbers are in parentheses.
 
 ### Added
 
-- Checkout-only confidence-tag evaluation harness for arXiv:2611.31228. `scripts/confidence_eval.py` measures baseline solve rate, first-error confidence saturation and AUROC, low-versus-high repair lift, and over-doubt regression on curated coding and reasoning tasks. Mock mode runs offline; live mode can call Claude, Gemini, and Opus, optionally through `clilane run`. Reports are timestamped JSON and Markdown, with baseline diffs for weekly regression checks.
+- Checkout-only confidence-tag evaluation harness for arXiv:2611.31228. `scripts/confidence_eval.py` measures baseline solve rate, first-error confidence saturation and AUROC, low-versus-high repair lift, and over-doubt regression on curated coding and reasoning tasks. Mock mode runs offline; live mode can call Claude, Gemini, and Opus, optionally through `clilane run`. Live coding verification requires `--allow-unsafe-code-exec`. Reports are timestamped JSON and Markdown, with baseline diffs for weekly regression checks.
 
 ### Fixed
 
