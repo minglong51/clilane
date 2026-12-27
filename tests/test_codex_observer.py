@@ -719,7 +719,7 @@ class TaskBindingIntegrationTests(unittest.TestCase):
                 "HOME": str(root), "PATH": os.environ.get("PATH", os.defpath),
                 "USER": os.environ.get("USER", "observer-test"), "LANG": "C",
                 "CLILANE_STATE_HOME": str(state), "CLILANE_TMUX_SOCKET": str(socket_path),
-                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONDONTWRITEBYTECODE": "1", "CLILANE_CONFIRM": "yes",
             }
             tmux = shutil.which("tmux")
             control = [tmux, "-N", "-S", str(socket_path), "-f", "/dev/null"]

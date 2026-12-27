@@ -1739,6 +1739,7 @@ def main() -> int:
                 "TERM": "xterm-256color",
                 "TMUX_TMPDIR": str(tmux_dir),
                 "XDG_CONFIG_HOME": str(root / "config"),
+                "CLILANE_CONFIRM": "yes",
             }
         )
         _exercise_discovery_helpers(root)
